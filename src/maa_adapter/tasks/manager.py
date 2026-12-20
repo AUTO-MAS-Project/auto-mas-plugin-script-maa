@@ -872,10 +872,11 @@ class MaaManager(UserExpander[MaaConfig]):
         self, *, target: str | None = None
     ) -> None:
         """复用官方安装入口；进程未退出或安装结果不明时阻止启动。"""
+        root = self.maa_set_path.parent
         await self.script_info.set_log("正在等待 MAA 官方更新器处理本地更新包")
         try:
             await update_maa(
-                self.maa_set_path.parent,
+                root,
                 snapshot_path=self.temp_path,
                 script_id=self.script_info.info.script_id,
             )
@@ -886,12 +887,17 @@ class MaaManager(UserExpander[MaaConfig]):
             raise MaaUpdateUnsafeError(
                 "MAA 官方安装过程异常，未确认安装可用，请先完成修复"
             ) from error
-        if has_delegated_update_failure(self.maa_set_path.parent):
+        if has_delegated_update_failure(root):
             raise MaaUpdateUnsafeError(
                 "MAA 官方更新器报告安装失败，请先在 MAA 内完成修复"
             )
+        # MAA.dll 的版本正确不代表启动程序仍在，首个账号也需要在启动游戏前拦下。
+        if not (root / "MAA.exe").is_file():
+            raise MaaUpdateUnsafeError(
+                "MAA 更新后找不到 MAA.exe，已停止托管，请先修复 MAA 安装"
+            )
         if target is not None:
-            installed = read_installed_release(self.maa_set_path.parent)
+            installed = read_installed_release(root)
             actual = parse_version(installed[0]) if installed else None
             expected = parse_version(target)
             if not (actual and expected and compare_versions(actual, expected) >= 0):

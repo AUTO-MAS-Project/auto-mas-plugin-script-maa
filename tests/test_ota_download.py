@@ -9,7 +9,42 @@ from app.core import downloads as host_downloads
 from app.models.config import GlobalConfig
 from tests.config_support import activate_config
 
+from maa_adapter.tasks import manager
 from maa_adapter.updates import fluxdown
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("target", ["v6.23.2", None])
+@pytest.mark.parametrize("exe_present", [False, True])
+async def test_official_update_checks_launcher_before_releasing_first_account(
+    monkeypatch, tmp_path, target, exe_present
+):
+    launcher = tmp_path / "MAA.exe"
+    launcher.touch()
+    monkeypatch.setattr(
+        manager, "read_installed_release", lambda path: ("v6.23.2", "x64")
+    )
+    monkeypatch.setattr(manager, "has_delegated_update_failure", lambda path: False)
+
+    async def update_maa(path, **kwargs):
+        if not exe_present:
+            launcher.unlink()
+
+    monkeypatch.setattr(manager, "update_maa", update_maa)
+    task = SimpleNamespace(
+        maa_set_path=tmp_path / "config",
+        temp_path=tmp_path / "backup",
+        script_info=SimpleNamespace(
+            set_log=AsyncMock(), info=SimpleNamespace(script_id="test-script")
+        ),
+    )
+    if exe_present:
+        await manager.MaaManager._install_pending_software_update(task, target=target)
+    else:
+        with pytest.raises(manager.MaaUpdateUnsafeError, match=r"MAA\.exe"):
+            await manager.MaaManager._install_pending_software_update(
+                task, target=target
+            )
 
 
 @pytest.mark.asyncio
