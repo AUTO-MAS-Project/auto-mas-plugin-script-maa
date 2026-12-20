@@ -1,6 +1,7 @@
 """真实配置、运行树和调度入口；仅替换 MAA 进程与模拟器边界。"""
 
 import asyncio
+import json
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -28,6 +29,83 @@ async def test_account_configuration_directory_follows_maa_source(runtime):
     assert Path(user.info.config_path) == (
         Config.data_path / str(script.uid) / "Default" / "ConfigFile"
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scenario", ["matched", "old", "candidate", "other_failure"])
+async def test_annihilation_without_auto_deploy_still_counts_routine(
+    runtime, monkeypatch, scenario
+):
+    from maa_adapter.tasks import auto_proxy
+
+    from app.core import Notify
+
+    runtime.user.info.if_quick_config = True
+    for task, field in auto_proxy.MAA_TASK_ENABLED_FIELDS.items():
+        setattr(runtime.user.task, field, task == "StartUp")
+    runtime.user.task.if_green_ticket_store = False
+    runtime.user.task.annihilation = "Annihilation"
+    runtime.user.task.annihilation_start_weekday = "Monday"
+    runtime.script.run.run_times_limit = 1
+    runtime.script.run.if_check_game_update = False
+    await runtime.user.commit()
+    await runtime.script.commit()
+    debug = runtime.install / "debug"
+    debug.mkdir()
+    asst_log = debug / "asst.log"
+    callback = {
+        "subtask": "ProcessTask",
+        "taskchain": "Fight",
+        "details": {"task": "Annihilation@UnableToAgent2"},
+    }
+    line = f"Assistant::append_callback | SubTaskStart {json.dumps(callback)}\n"
+    if scenario == "old":
+        asst_log.write_text(line, encoding="utf-8")
+
+    class Monitor:
+        def __init__(self, interval, fmt, callback, **kwargs):
+            self.callback = callback
+
+        async def start_monitor_file(self, *args, **kwargs):
+            if len(runtime.opened) == 1:
+                if scenario != "old":
+                    with asst_log.open("a", encoding="utf-8") as log:
+                        log.write(
+                            'ProcessTask to_be_recognized: ["Annihilation@UnableToAgent2"]\n'
+                            if scenario == "candidate"
+                            else line
+                        )
+                logs = ["完成任务: 开始唤醒\n", "任务出错: 理智作战\n"]
+                if scenario == "other_failure":
+                    logs.append("任务出错: 基建换班\n")
+                logs.append("任务已完成，但出现错误！\n")
+            else:
+                logs = ["完成任务: 开始唤醒\n", "任务已全部完成！\n"]
+            await self.callback(logs, datetime.now().astimezone())
+
+        async def stop(self):
+            pass
+
+    monkeypatch.setattr(auto_proxy, "LogMonitor", Monitor)
+    execution = await dispatch(runtime, TaskMode.AUTO_PROXY)
+    await asyncio.wait_for(execution.accomplish.wait(), timeout=10)
+
+    skipped = scenario == "matched"
+    assert execution.error is None
+    assert len(runtime.opened) == 2
+    assert runtime.user.data.proxy_times == int(skipped)
+    current_week = auto_proxy._current_week_marker(
+        auto_proxy.game_now(runtime.user.info.server)
+    )
+    assert (runtime.user.data.annihilation_completed_week == current_week) == skipped
+    messages = [call.args[0].message for call in Notify.send_notice.await_args_list]
+    assert any("未解锁代理指挥" in message for message in messages) == skipped
+    if skipped:
+        second = await dispatch(runtime, TaskMode.AUTO_PROXY)
+        await asyncio.wait_for(second.accomplish.wait(), timeout=10)
+        assert second.error is None
+        assert len(runtime.opened) == 3
+        assert runtime.user.data.proxy_times == 2
 
 
 @pytest.mark.asyncio
