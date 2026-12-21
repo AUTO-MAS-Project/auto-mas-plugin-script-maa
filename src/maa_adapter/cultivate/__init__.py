@@ -65,7 +65,6 @@ from maa_adapter.cultivate.service import (
 )
 from maa_adapter.cultivate.skland import (
     SklandAccountRef,
-    clear_skland_progression_cache,
     fetch_skland_progression,
     fetch_skland_role_entries,
 )
@@ -126,7 +125,6 @@ __all__ = [
     "YituliuDataError",
     "aggregate",
     "apply_achievements",
-    "clear_skland_progression_cache",
     "fetch_skland_progression",
     "fetch_skland_role_entries",
     "build_plan",
