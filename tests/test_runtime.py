@@ -36,9 +36,9 @@ async def test_account_configuration_directory_follows_maa_source(runtime):
 async def test_annihilation_without_auto_deploy_still_counts_routine(
     runtime, monkeypatch, scenario
 ):
-    from maa_adapter.tasks import auto_proxy
-
     from app.core import Notify
+
+    from maa_adapter.tasks import auto_proxy
 
     runtime.user.info.if_quick_config = True
     for task, field in auto_proxy.MAA_TASK_ENABLED_FIELDS.items():

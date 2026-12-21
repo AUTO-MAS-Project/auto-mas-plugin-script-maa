@@ -1,0 +1,49 @@
+{
+  "schema": "auto-mas.plugin-services/v1",
+  "provider": {
+    "id": "maa_adapter",
+    "package": "maa_adapter",
+    "import": "maa_adapter",
+    "class": "Plugin",
+    "module": "maa_adapter.plugin"
+  },
+  "services": [
+    {
+      "service": "arknights.stage_data",
+      "method": "stage_data",
+      "protocol": "ArknightsStageDataCall",
+      "async": true,
+      "overload": false,
+      "signature": [
+        "async def __call__(self, *, refresh = False) -> Any: ..."
+      ],
+      "line": 107,
+      "doc": "检查并提供本插件缓存的官方资源，不再读取宿主全局设置。"
+    },
+    {
+      "service": "arknights.stage_info",
+      "method": "stage_info",
+      "protocol": "ArknightsStageInfoCall",
+      "async": true,
+      "overload": false,
+      "signature": [
+        "async def __call__(self, kind, *, server = 'Official') -> Any: ..."
+      ],
+      "line": 113,
+      "doc": "向宿主下拉框提供官方关卡资源，所有调用共享插件内的缓存与刷新任务。"
+    },
+    {
+      "service": "arknights.stage_overview",
+      "method": "stage_overview",
+      "protocol": "ArknightsStageOverviewCall",
+      "async": true,
+      "overload": false,
+      "signature": [
+        "async def __call__(self, *, refresh = False) -> Any: ..."
+      ],
+      "line": 117,
+      "doc": "向宿主首页提供各服务器活动概览，主动刷新仅由调用方请求时执行。"
+    }
+  ],
+  "warnings": []
+}

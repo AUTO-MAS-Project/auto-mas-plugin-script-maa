@@ -970,13 +970,13 @@ async def prepare_maa_software_before_run(
     return registered_version
 
 
-async def cancel_maa_software_update_precheck(maa_root: Path) -> None:
-    """停止安装对应的预下载，并等文件写入清理结束。"""
-    install_key = _path_key(maa_root)
+async def cancel_maa_software_update_precheck(maa_root: Path | None) -> None:
+    """等待对应安装的预下载清理结束。插件退出时传入 None 停止所有预下载。"""
+    install_key = _path_key(maa_root) if maa_root is not None else None
     tasks = [
         _precheck_tasks.pop(key)
         for key in list(_precheck_tasks)
-        if key[0] == install_key
+        if install_key is None or key[0] == install_key
     ]
     for task in tasks:
         task.cancel()

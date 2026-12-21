@@ -909,6 +909,14 @@ _operator_catalog_tasks: dict[Path, asyncio.Task[list[dict[str, Any]]]] = {}
 _refresh_tasks: dict[Path, asyncio.Task[None]] = {}
 
 
+async def cancel_shared_refreshes() -> None:
+    """单个请求取消时保留共享下载，插件退出时取消并等待所有下载结束。"""
+    tasks = [*_operator_catalog_tasks.values(), *_refresh_tasks.values()]
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+
+
 def _is_catalog_compatible(operators: object) -> TypeGuard[list[dict[str, Any]]]:
     """旧目录缺少可达档位或技能序号时不能用于当前选择器。"""
 

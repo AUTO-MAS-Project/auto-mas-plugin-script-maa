@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "auto-mas-maa-adapter"
-version = "1.0.0b2"
+version = "1.0.0b3"
 description = "MAA specialized script adapter"
 readme = { file = "README.md", content-type = "text/markdown" }
 requires-python = ">=3.12,<3.13"
@@ -28,7 +28,11 @@ Issues = "https://github.com/AUTO-MAS-Project/auto-mas-plugin-script-maa/issues"
 where = ["src"]
 
 [tool.setuptools.package-data]
-maa_adapter = ["py.typed", "native/*.json", "i18n/*.json", "ui/*", "ui/**/*", "auto_mas_icon.png", "issue-report.json"]
+maa_adapter = ["py.typed", "api.pyi", "services.json", "native/*.json", "i18n/*.json", "ui/*", "ui/**/*", "auto_mas_icon.png", "issue-report.json"]
+
+[tool.ruff]
+# 由宿主 plugin_contracts.py 生成并逐字校验。
+extend-exclude = ["src/maa_adapter/api.pyi"]
 
 [tool.ruff.lint]
 select = ["E4", "E7", "E9", "F", "I"]

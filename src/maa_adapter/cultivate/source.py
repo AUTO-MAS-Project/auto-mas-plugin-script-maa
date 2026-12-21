@@ -30,11 +30,13 @@ import logging
 import math
 import re
 import time
+from functools import partial
 from pathlib import Path
 from typing import Any, Callable, Literal
 from urllib.parse import parse_qs, urlparse
 
 import httpx
+from auto_mas_core.services import wait_until_settled
 
 CopilotScope = Literal["all", "author", "set", "copilot"]
 API_BASE = "https://prts.maa.plus"
@@ -422,14 +424,16 @@ class CopilotRepository:
                         "assignments": entries,
                     }
                 path = self.cache_dir / f"{key}.json.gz"
-                # 压缩与写盘不阻塞 HTTP 事件循环。
-                payload = await asyncio.to_thread(
+                # 停用时等写盘线程真正结束，避免重新启用后争写同一路径。
+                write = partial(
                     write_snapshot,
                     path,
                     payload["assignments"],
                     updated_at=payload["updatedAt"],
                     data_source=data_source,
                 )
+                worker = asyncio.get_running_loop().run_in_executor(None, write)
+                payload = await wait_until_settled(worker)
                 self.snapshots[key] = payload
                 state.update(loaded=payload["count"], total=payload["count"], error="")
         except Exception as exc:
