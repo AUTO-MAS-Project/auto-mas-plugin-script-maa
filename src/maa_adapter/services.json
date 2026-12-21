@@ -17,7 +17,7 @@
       "signature": [
         "async def __call__(self, *, refresh = False) -> Any: ..."
       ],
-      "line": 82,
+      "line": 107,
       "doc": "检查并提供本插件缓存的官方资源，不再读取宿主全局设置。"
     },
     {
@@ -29,7 +29,7 @@
       "signature": [
         "async def __call__(self, kind, *, server = 'Official') -> Any: ..."
       ],
-      "line": 88,
+      "line": 113,
       "doc": "向宿主下拉框提供官方关卡资源，所有调用共享插件内的缓存与刷新任务。"
     },
     {
@@ -41,7 +41,7 @@
       "signature": [
         "async def __call__(self, *, refresh = False) -> Any: ..."
       ],
-      "line": 92,
+      "line": 117,
       "doc": "向宿主首页提供各服务器活动概览，主动刷新仅由调用方请求时执行。"
     }
   ],

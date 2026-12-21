@@ -1,5 +1,6 @@
 """MAA 专项完整插件声明；模拟器复用宿主，游戏管理仍由宿主负责。"""
 
+import asyncio
 from datetime import UTC, datetime
 
 from auto_mas_core import (
@@ -78,6 +79,30 @@ class Plugin(ScriptAdapterPlugin):
         )
         MaaUserConfig.activity_stage_reader = self.stage_service.cached_activity_stages
         await self.stage_service.get_stage(wait_stale=False)
+
+    async def _close_shared_tasks(self) -> None:
+        """宿主已停止接收请求，回收跨请求共享、不会随单个等待者取消的任务。"""
+        from maa_adapter.cultivate.copilot_service import close_copilot_repository
+        from maa_adapter.cultivate.yituliu import cancel_shared_refreshes
+        from maa_adapter.updates.software.service import (
+            cancel_maa_software_update_precheck,
+        )
+
+        MaaUserConfig.activity_stage_reader = None
+        await asyncio.gather(
+            close_copilot_repository(),
+            cancel_shared_refreshes(),
+            cancel_maa_software_update_precheck(None),
+        )
+
+    async def on_disable(self) -> None:
+        await self._close_shared_tasks()
+
+    async def on_teardown(self) -> None:
+        await self._close_shared_tasks()
+
+    async def on_fail_cleanup(self, during, lifecycle_context, exc) -> None:
+        await self._close_shared_tasks()
 
     async def stage_data(self, *, refresh=False):
         """检查并提供本插件缓存的官方资源，不再读取宿主全局设置。"""
