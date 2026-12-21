@@ -1,18 +1,15 @@
 import json
 import uuid
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
 from auto_mas_core.host.core import Config
-from auto_mas_core.host.utils import get_logger
 
 from maa_adapter.config.access import _maa_script_config
 from maa_adapter.config.script import MaaConfig
 from maa_adapter.constants import game_now
 from maa_adapter.cultivate.inventory import _item_names
-
-logger = get_logger("MAA")
 
 
 async def refresh_cultivate_data(script_id: str) -> None:
@@ -28,13 +25,9 @@ async def refresh_cultivate_data(script_id: str) -> None:
         for user_id in script_config.users.keys()
         if (binding := _cultivate_skland_ref(script_config, str(user_id))) is not None
     }
-    load_credential, save_credential = _cultivate_skland_callbacks()
     for account_uid, game_uid in bindings:
         await fetch_skland_progression(
             SklandAccountRef(account_uid=account_uid, game_uid=game_uid),
-            load_credential=load_credential,
-            save_credential=save_credential,
-            proxy=Config.proxy,
             force=True,
             fallback_to_cached=True,
         )
@@ -100,41 +93,6 @@ async def parse_cultivate_import(script_id: str, content: str) -> dict[str, Any]
     }
 
 
-def _cultivate_skland_callbacks() -> tuple[
-    Callable[[str], Awaitable[str | None]],
-    Callable[[str, str], Awaitable[None]],
-]:
-    """构造森空岛凭据的读/写回调（签名 token 本体只存签到域，决策 38）。
-
-    读走 EncryptValidator 的自动解密，写走 set 时的自动加密；账号组
-    不存在时读返回 None、写静默跳过（绑定引用失效的降级口径）。
-    """
-
-    async def load_credential(account_uid: str) -> str | None:
-        """从已绑定的签到账号读取森空岛凭据，账号不存在或未保存凭据时返回空值。"""
-        try:
-            account = Config.ToolsConfig.GameSign_Accounts[uuid.UUID(account_uid)]
-        except (KeyError, ValueError):
-            return None
-        raw = account.GameSignAccount.SklandToken
-        return str(raw) if raw else None
-
-    async def save_credential(account_uid: str, serialized: str) -> None:
-        """将刷新后的森空岛凭据保存回仍存在的绑定账号。"""
-        try:
-            account = Config.ToolsConfig.GameSign_Accounts[uuid.UUID(account_uid)]
-        except (KeyError, ValueError):
-            return
-        await account.update(
-            type(account).model_validate(
-                {"GameSignAccount": {"SklandToken": serialized}}
-            ),
-            check_visibility=False,
-        )
-
-    return load_credential, save_credential
-
-
 def _cultivate_skland_ref(
     script_config: MaaConfig, user_id: str
 ) -> tuple[str, str] | None:
@@ -163,12 +121,8 @@ async def get_cultivate_skland_progression(
     ref = _cultivate_skland_ref(script_config, user_id)
     if ref is None:
         return None
-    load_credential, save_credential = _cultivate_skland_callbacks()
     return await fetch_skland_progression(
         SklandAccountRef(account_uid=ref[0], game_uid=ref[1]),
-        load_credential=load_credential,
-        save_credential=save_credential,
-        proxy=Config.proxy,
         force=force,
     )
 
@@ -184,39 +138,19 @@ async def get_cultivate_skland_bindings() -> list[dict[str, str]]:
 
     from maa_adapter.cultivate.skland import fetch_skland_role_entries
 
-    load_credential, save_credential = _cultivate_skland_callbacks()
-    candidates: list[str] = []
-    for account_uid, account in Config.ToolsConfig.GameSign_Accounts.items():
-        raw = str(account.GameSignAccount.SklandToken or "")
-        if raw:
-            candidates.append(str(account_uid))
-    if not candidates:
-        raise ValueError("签到设置中尚未配置森空岛凭据，请先在签到设置中添加")
-
+    roles = await fetch_skland_role_entries()
     options: list[dict[str, str]] = []
     seen_roles: set[str] = set()
-    for account_uid in candidates:
-        try:
-            roles = await fetch_skland_role_entries(
-                account_uid,
-                load_credential=load_credential,
-                save_credential=save_credential,
-                proxy=Config.proxy,
-            )
-        except Exception as e:
-            logger.warning(f"账号组 {account_uid} 的森空岛角色拉取失败，已跳过: {e}")
+    for role in roles:
+        uid = role["game_uid"]
+        if uid in seen_roles:
             continue
-        for role in roles:
-            uid = str(role.role_uid or "").strip()
-            if not uid or uid in seen_roles:
-                continue
-            seen_roles.add(uid)
-            name = role.role_name or uid
-            options.append({"label": name, "value": f"{account_uid}|{uid}"})
-    if not options:
-        raise ValueError(
-            "未在签到账号组中找到明日方舟角色，请确认森空岛账号已绑定游戏角色"
+        seen_roles.add(uid)
+        options.append(
+            {"label": role["name"] or uid, "value": f"{role['account_uid']}|{uid}"}
         )
+    if not options:
+        raise ValueError("未找到明日方舟角色，请在 SignFlow 中检查森空岛凭据和游戏绑定")
     return options
 
 

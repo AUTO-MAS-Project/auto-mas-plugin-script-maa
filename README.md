@@ -38,6 +38,7 @@
 
 发行包名为 **`auto-mas-maa-adapter`**，Python 导入名和插件 ID 为 **`maa_adapter`**。
 当前开发版依赖 **`auto-mas-core==5.10.0b2.dev6`** 与 Python 3.12。AUTO-MAS 5.10.0-beta.1 可继续使用 0.1.8。
+自 1.0.0b4 起还需要启用 SignFlow 核心插件（`signflow>=0.1.2,<0.2`）。无需安装便笺、抽卡或登录工具。
 插件从市场安装后，不需要单独安装 MAA 适配源码。
 
 PyPI Trusted Publishing、构建、打标签发布及市场安装验证见 [发布说明](docs/PUBLISHING.md)。
@@ -114,6 +115,10 @@ $env:AUTO_MAS_HOST_SOURCE = "D:/Dev/AUTO-MAS"
 
 浏览器通过 `frontend/e2e/run.mjs` 运行 `@plugins|@maa-plan-display|@maa-update`。
 进程、网络及设备边界采用隔离替身的检查不代表真实 MAA、游戏或模拟器验收。
+
+## 森空岛练度
+
+在 SignFlow 添加森空岛账号后，可在干员养成中选择绑定的明日方舟角色。原有绑定沿用账号组和游戏 UID。角色列表和练度分别通过 `signflow.skland.roles` 与 `signflow.skland.progression` 获取。预览可复用五分钟内的快照，手动刷新失败时保留旧值，执行前强制刷新失败时不使用旧快照。
 
 ## OBS 失败回放
 
