@@ -1,5 +1,5 @@
 <template>
-  <div ref="pipelineElement" class="stamina-pipeline">
+  <div class="stamina-pipeline">
     <p class="pipeline-overview">{{ t('core.maaStaminaPipeline.orderHint') }}</p>
     <PipelineRow
       :name="t('core.eventDepotPreview.name')"
@@ -76,12 +76,13 @@
         </a-button>
       </template>
     </PipelineRow>
+    <!-- 弹窗由宿主挂到窗口层，避免滚动表单的背景滤镜改变定位基准。包裹层保留插件样式作用域。 -->
     <AppModal
       v-model:open="depotSettingsOpen"
       :title="t('plugins.maa_adapter.edit.maaDepotSettings')"
       :width="1100"
-      wrap-class-name="maa-plan-settings-modal"
-      :get-container="modalContainer"
+      wrap-class-name="maa-plan-settings-modal mas-plugin-root"
+      :wrap-props="{ 'data-plugin-id': 'maa_adapter' }"
       footer="close"
       :submitting="loading"
     >
@@ -197,8 +198,6 @@ const { t } = useI18n()
 const panel = usePanelContext()
 const openCultivation = () => panel.openPage('cultivation')
 const depotSettingsOpen = ref(false)
-const pipelineElement = ref<HTMLElement | null>(null)
-const modalContainer = () => pipelineElement.value?.closest<HTMLElement>('.mas-plugin-root') ?? document.body
 const emitSave = (key: string, value: any) => emit('save', key, value)
 /* 长说明只留一行摘要，细读内容收进行尾 ? 的 tooltip（见 PipelineRow） */
 const eventDepotHint = computed(() =>
