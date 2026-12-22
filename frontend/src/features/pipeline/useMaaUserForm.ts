@@ -45,7 +45,7 @@ export function useMaaUserForm(panel: PluginPanelContext) {
     if (phase === 'commit') pending.value++
     try {
       const result = await panel.saveConfig(changes, phase)
-      if (!result.ok) throw new Error(result.message || '保存失败')
+      if (!result.ok) throw new Error(result.message || panel.t('panel.editor.saveFailed'))
       return true
     } catch (error) {
       // 显示宿主仍保留的值；由持有独立行数据的编辑器同步其列表。
@@ -110,7 +110,7 @@ export function createScriptHooksPanel(panel: PluginPanelContext): PluginPanelCo
           // 等待回读时被拒绝还没写入草稿。若路径已由后台替换，则不重放旧操作。
           await panel.saveConfig([toggle], 'draft')
         }
-        panel.notify('error', result.message || '保存失败')
+        panel.notify('error', result.message || panel.t('panel.editor.saveFailed'))
       }
       return result
     },

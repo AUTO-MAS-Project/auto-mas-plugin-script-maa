@@ -17,10 +17,10 @@
               <a-menu-divider />
               <a-menu-item
                 v-for="preset in DEPOT_MAINTAIN_PRESETS"
-                :key="preset.key"
-                @click="importPreset(preset.key)"
+                :key="preset"
+                @click="importPreset(preset)"
               >
-                {{ preset.label }}
+                {{ t('plugins.maa_adapter.panel.editor.preset-' + preset) }}
               </a-menu-item>
             </a-menu>
           </template>

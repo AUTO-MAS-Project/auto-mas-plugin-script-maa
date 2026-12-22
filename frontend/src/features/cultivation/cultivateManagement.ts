@@ -16,6 +16,6 @@ export async function setCultivateManaged(panel: PluginPanelContext, enabled: bo
     // 失败的业务动作不能留在普通草稿里，避免离开页面时再次发起同步。
     if (panel.editPhase && result.code !== 'stale_config')
       await panel.saveConfig([{ ...change, value: !enabled }], 'draft')
-    panel.notify('error', result.message || '保存失败')
+    panel.notify('error', result.message || panel.t('panel.editor.saveFailed'))
   }
 }

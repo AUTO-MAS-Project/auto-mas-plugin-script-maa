@@ -5,14 +5,14 @@ export type DepotMaintainPlan = {
 }
 
 export const DEPOT_MAINTAIN_PRESETS = [
-  { key: 'chip', label: '芯片' },
-  { key: 'chip-pack', label: '芯片组' },
-  { key: 'lmd', label: '龙门币' },
-  { key: 'purchase-certificate', label: '采购凭证' },
-  { key: 'skill-summary', label: '技巧概要' },
+  'chip',
+  'chip-pack',
+  'lmd',
+  'purchase-certificate',
+  'skill-summary',
 ] as const
 
-export type DepotMaintainPresetKey = 'all' | (typeof DEPOT_MAINTAIN_PRESETS)[number]['key']
+export type DepotMaintainPresetKey = 'all' | (typeof DEPOT_MAINTAIN_PRESETS)[number]
 
 const PRESET_PLANS: Record<Exclude<DepotMaintainPresetKey, 'all'>, DepotMaintainPlan[]> = {
   chip: [
@@ -42,5 +42,5 @@ const PRESET_PLANS: Record<Exclude<DepotMaintainPresetKey, 'all'>, DepotMaintain
 
 export const getDepotMaintainPreset = (preset: DepotMaintainPresetKey) =>
   preset === 'all'
-    ? DEPOT_MAINTAIN_PRESETS.flatMap(({ key }) => PRESET_PLANS[key])
+    ? DEPOT_MAINTAIN_PRESETS.flatMap(key => PRESET_PLANS[key])
     : PRESET_PLANS[preset]

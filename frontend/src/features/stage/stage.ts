@@ -1,4 +1,4 @@
-import { shallowRef, watch } from 'vue'
+import { computed, shallowRef, watch } from 'vue'
 import type { PluginPanelContext } from '@auto-mas/host'
 import { panelRequest } from '../../shared/panelRequest'
 import type { SelectOption as Option } from '../../shared/types'
@@ -29,12 +29,35 @@ export function seriesOptions(max: number, auto: string, unchanged: string) {
   ]
 }
 
-export function labelWeekday(day: string, locale: string) {
+export function labelWeekday(day: string, locale: string, width: 'long' | 'short' = 'long') {
   const date = new Date(Date.UTC(2026, 0, 5 + weekdays.indexOf(day)))
   return new Intl.DateTimeFormat(locale.replace('_', '-'), {
-    weekday: 'long',
+    weekday: width,
     timeZone: 'UTC',
   }).format(date)
+}
+
+export interface StageOption extends Option {
+  open_days?: number[]
+}
+
+type Translate = (key: string) => string
+
+export const stageValueLabel = (value: string, t: Translate) =>
+  value === '*' ? t('core.edit.currentOrLast') : !value || value === '-' ? t('core.edit.none') : value
+
+export function localizeStageOption(option: StageOption, locale: string, panelT: Translate): Option {
+  if (!option.open_days) return option
+  const id = option.value === '-' ? 'disabled' : option.value === '*' ? 'current' : option.value
+  const key = 'panel.editor.stageLabels.' + id
+  const name = panelT(key)
+  if (!name || name === key) return option
+  const days = option.open_days
+  if (!days.length) return { ...option, label: name }
+  const when = days.length === 7
+    ? panelT('panel.editor.stageLabels.everyDay')
+    : days.map(day => labelWeekday(weekdays[day - 1], locale, 'short')).join(' / ')
+  return { ...option, label: name + ' | ' + when }
 }
 
 export function useStageOptions(
@@ -43,8 +66,8 @@ export function useStageOptions(
   server: () => string,
   report: (cause: unknown) => void
 ) {
-  const options = shallowRef<Option[]>([])
-  const cache = new Map<string, Option[]>()
+  const options = shallowRef<StageOption[]>([])
+  const cache = new Map<string, StageOption[]>()
   watch(
     [stageType, server],
     async ([type, region], _, onCleanup) => {
@@ -56,9 +79,10 @@ export function useStageOptions(
       options.value = cache.get(key) ?? []
       if (!region || cache.has(key)) return
       try {
-        const response = await panelRequest<{ data: Option[] }>(panel, 'POST', '/stages/options', {
+        const response = await panelRequest<{ data: StageOption[] }>(panel, 'POST', '/stages/options', {
           type,
           server: region,
+          include_label_hints: true,
         })
         cache.set(key, response.data)
         if (current) options.value = response.data
@@ -68,5 +92,5 @@ export function useStageOptions(
     },
     { immediate: true }
   )
-  return options
+  return computed(() => options.value.map(o => localizeStageOption(o, panel.locale.value, panel.t)))
 }

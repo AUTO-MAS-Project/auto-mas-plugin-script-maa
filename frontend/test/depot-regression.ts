@@ -93,6 +93,7 @@ async function checkCheckpoint() {
         busy: ref(false),
         locked: ref(false),
         editPhase: "draft",
+        t: (key: string) => key,
         notify() {},
         registerBeforeLeave(guard: () => Promise<boolean>, options: { checkpoint?: boolean }) {
             assert.equal(options.checkpoint, true);

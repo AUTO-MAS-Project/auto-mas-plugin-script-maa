@@ -93,21 +93,12 @@ const SKILL_LABEL_KEYS: Record<number, string> = {
 // （兜底）的空表是"未观测"而非"当前 0"，按 0 展示会误导用户重刷已达档位
 const MASTERY_MODULE_SOURCES = new Set(['skland', 'manual'])
 
-// 职业枚举转中文展示（一图流目录透传，缺失时原样显示）
-const PROFESSION_LABELS: Record<string, string> = {
-  WARRIOR: '近卫',
-  TANK: '重装',
-  PIONEER: '先锋',
-  SNIPER: '狙击',
-  CASTER: '术师',
-  MEDIC: '医疗',
-  SUPPORT: '辅助',
-  SUPPORTER: '辅助',
-  SPECIAL: '特种',
-  SPECIALIST: '特种',
+// Preserve unknown upstream profession values; localize only known display labels.
+const professionKeys: Record<string, string> = {
+  WARRIOR: 'guard', TANK: 'defender', PIONEER: 'vanguard', SNIPER: 'sniper',
+  CASTER: 'caster', MEDIC: 'medic', SUPPORT: 'supporter', SUPPORTER: 'supporter',
+  SPECIAL: 'specialist', SPECIALIST: 'specialist',
 }
-
-const professionLabel = (profession: string) => PROFESSION_LABELS[profession] ?? profession ?? ''
 
 const currentUnknownOf = (prog: Progression | undefined) => !prog || prog.source === 'default'
 
@@ -395,10 +386,12 @@ export const buildCultivateOperatorViews = (
       itemGroupOf(row, ctx, 'mastery'),
       ...(options.showModules ? [itemGroupOf(row, ctx, 'module')] : []),
     ].filter((group): group is CultivateGoalGroup => !!group && group.lines.length > 0)
+    const profession = entry?.profession ?? ''
+    const professionKey = professionKeys[profession]
     views.push({
       operatorId: row.operatorId,
       name: entry?.label ?? row.operatorId,
-      profession: professionLabel(entry?.profession ?? ''),
+      profession: professionKey ? t('plugins.maa_adapter.panel.editor.profession.' + professionKey) : profession,
       rarity: entry?.rarity ?? 0,
       summary: summaryOf(row, ctx),
       overLimit: groups.some(group => group.lines.some(line => line.overLimit)),

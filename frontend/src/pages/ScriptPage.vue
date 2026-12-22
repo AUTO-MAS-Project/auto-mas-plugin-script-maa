@@ -197,7 +197,7 @@ const runPanel: PluginPanelContext = {
 
 const formData = reactive({
   info: {
-    name: '新 MAA 托管',
+    name: '',
     path: '',
   },
   run: {
@@ -236,7 +236,7 @@ const saveField = async (group: string, field: string, value: PluginPanelValue) 
   if (!panel.editPhase) pending.value++
   try {
     const result = await panel.saveConfig([{ group, field, value }], panel.editPhase)
-    if (!result.ok) throw new Error(result.message || '保存失败')
+    if (!result.ok) throw new Error(result.message || panel.t('panel.editor.saveFailed'))
   } catch (error) {
     panel.notify('error', error instanceof Error ? error.message : String(error))
   } finally {

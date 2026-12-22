@@ -5,7 +5,7 @@ import type { SelectOption as Option } from '../../shared/types'
 import { useI18n } from '../../shared/i18n'
 import type { ActivityItem, SelectOption } from '../../shared/types'
 import { summarizeFight } from '../pipeline/taskSummaries'
-import { maxSeriesForServer } from './stage'
+import { localizeStageOption, maxSeriesForServer, type StageOption } from './stage'
 
 type ActivityOverview = {
   Activity: ActivityItem[]
@@ -22,7 +22,7 @@ export function useStageState(options: {
   const { panel, scriptId, userId, formData } = options
   const { t } = useI18n()
 
-  const stageOptions = ref<SelectOption[]>([])
+  const stageOptions = ref<StageOption[]>([])
   const server = computed(() => String(formData.info.server || 'Official'))
   const maxSeries = computed(() => maxSeriesForServer(server.value))
   const activityByServer = ref<Partial<Record<string, ActivityOverview>>>({})
@@ -44,9 +44,10 @@ export function useStageState(options: {
   const loadStageOptions = async () => {
     const server = String(formData.info.server || 'Official')
     try {
-      const res = await panelRequest<{ data: SelectOption[] }>(panel, 'POST', '/stages/options', {
+      const res = await panelRequest<{ data: StageOption[] }>(panel, 'POST', '/stages/options', {
         type: 'User',
         server,
+        include_label_hints: true,
       })
       stageOptions.value = res.data ?? []
       for (const field of ['stage', 'stage_1', 'stage_2', 'stage_3'] as const) {
@@ -89,7 +90,11 @@ export function useStageState(options: {
     }
   }
 
-  const stageModeOptions = ref<SelectOption[]>([{ label: t('core.edit.fixed'), value: 'Fixed' }])
+  const plans = ref<Option[]>([])
+  const stageModeOptions = computed<SelectOption[]>(() => [
+    { label: t('core.edit.fixed'), value: 'Fixed' },
+    ...plans.value,
+  ])
   const planStatus = ref<'idle' | 'loading' | 'ready' | 'error'>('idle')
   const planDayFields = ref<Record<string, any> | null>(null)
   const isPlanMode = computed(() =>
@@ -104,10 +109,7 @@ export function useStageState(options: {
         'GET',
         `/editor/user/${scriptId.value}/${userId.value}`
       )
-      stageModeOptions.value = [
-        { label: t('core.edit.fixed'), value: 'Fixed' },
-        ...(res.plans ?? []),
-      ]
+      plans.value = res.plans ?? []
     } catch {
       // 保留 Fixed 兜底
     }
@@ -216,7 +218,7 @@ export function useStageState(options: {
   })
 
   return {
-    stageOptions,
+    stageOptions: computed(() => stageOptions.value.map(o => localizeStageOption(o, panel.locale.value, panel.t))),
     appendCustomStage,
     activityStages,
     activityTemplate,

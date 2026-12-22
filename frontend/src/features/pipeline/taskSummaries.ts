@@ -1,32 +1,25 @@
 // 任务行折叠态摘要：不展开也能确认当前生效的配置
 import { parseCultivateTargets } from '../cultivation/cultivateTargets'
+import { labelWeekday, stageValueLabel, weekdays } from '../stage/stage'
 
-export const ANNIHILATION_STAGE_OPTIONS = [
-  { label: '关闭', value: 'Close' },
-  { label: '当期剿灭', value: 'Annihilation' },
-  { label: '切尔诺伯格', value: 'Chernobog@Annihilation' },
-  { label: '龙门外环', value: 'LungmenOutskirts@Annihilation' },
-  { label: '龙门市区', value: 'LungmenDowntown@Annihilation' },
-]
+type Translate = (key: string, params?: Record<string, unknown>) => string
+const editor = 'plugins.maa_adapter.panel.editor.'
+const stages = ['Close', 'Annihilation', 'Chernobog@Annihilation', 'LungmenOutskirts@Annihilation', 'LungmenDowntown@Annihilation']
+const modes = ['Normal', 'Rotation', 'Custom']
 
-export const ANNIHILATION_WEEKDAY_OPTIONS = [
-  { label: '周一', value: 'Monday' },
-  { label: '周二', value: 'Tuesday' },
-  { label: '周三', value: 'Wednesday' },
-  { label: '周四', value: 'Thursday' },
-  { label: '周五', value: 'Friday' },
-  { label: '周六', value: 'Saturday' },
-  { label: '周日', value: 'Sunday' },
-]
+function stageOptionLabel(value: string, t: Translate) {
+  if (value === 'Annihilation') return t(editor + 'currentAnnihilation')
+  return stages.includes(value) ? t(editor + value) : value
+}
 
-const weekdayLabel = (value: string) =>
-  ANNIHILATION_WEEKDAY_OPTIONS.find(option => option.value === value)?.label ?? '周一'
+export const annihilationStages = (t: Translate) =>
+  stages.map(value => ({ label: stageOptionLabel(value, t), value }))
 
-const annihilationStageLabel = (value: string) =>
-  ANNIHILATION_STAGE_OPTIONS.find(option => option.value === value)?.label ?? value
-
-/** 关卡值转显示文本：'-' 表示沿用游戏内当前选择，空表示未配置 */
-export const stageLabel = (value: string) => (value === '-' ? '当前/上次' : value || '不选择')
+export const annihilationWeekdays = (locale: string) =>
+  weekdays.map(day => ({
+    label: labelWeekday(day, locale, 'short'),
+    value: day[0].toUpperCase() + day.slice(1),
+  }))
 
 /** 代理倍率（旧称连战次数）：'0' 为自动识别倍率，'-1' 为不改动游戏内设置 */
 const seriesLabel = (value: string, t: (key: string) => string) =>
@@ -36,13 +29,16 @@ const seriesLabel = (value: string, t: (key: string) => string) =>
 export const summarizeAnnihilation = (
   stage: string,
   weekday: string,
-  completedThisWeek: boolean
+  completedThisWeek: boolean,
+  locale: string,
+  t: Translate
 ) => {
   if (stage === 'Close') return ''
+  const day = weekday.toLowerCase()
   const parts = [
-    annihilationStageLabel(stage),
-    `${weekdayLabel(weekday)}起`,
-    `本周${completedThisWeek ? '已完成' : '未完成'}`,
+    stageOptionLabel(stage, t),
+    t(editor + 'startingWeekday', { day: labelWeekday(weekdays.includes(day) ? day : weekdays[0], locale, 'short') }),
+    t(editor + (completedThisWeek ? 'doneThisWeek' : 'notDoneThisWeek')),
   ]
   return parts.join(' · ')
 }
@@ -83,19 +79,16 @@ export const summarizeDepot = (
     : t('plugins.maa_adapter.edit.maaDepotEmpty')
 }
 
-export const INFRAST_MODE_OPTIONS = [
-  { label: '常规模式', value: 'Normal' },
-  { label: '一键轮休', value: 'Rotation' },
-  { label: '自定义基建', value: 'Custom' },
-]
+const infrastModeLabel = (value: string, t: Translate) =>
+  modes.includes(value) ? t(editor + value) : value
 
-const infrastModeLabel = (value: string) =>
-  INFRAST_MODE_OPTIONS.find(option => option.value === value)?.label ?? value
+export const infrastModes = (t: Translate) =>
+  modes.map(value => ({ value, label: infrastModeLabel(value, t) }))
 
 /** customLabel 由调用方拼好（配置名 + 排班名），自定义模式下未选完则只显示模式名 */
-export const summarizeInfrast = (enabled: boolean, mode: string, customLabel: string) => {
+export const summarizeInfrast = (enabled: boolean, mode: string, customLabel: string, t: Translate) => {
   if (!enabled) return ''
-  const modeText = infrastModeLabel(mode)
+  const modeText = infrastModeLabel(mode, t)
   return mode === 'Custom' && customLabel ? `${modeText} · ${customLabel}` : modeText
 }
 
@@ -107,13 +100,13 @@ export const summarizeFight = (
     series: string
     medicine: number
   },
-  t: (key: string) => string
+  t: Translate
 ) => {
   if (!options.enabled) return ''
   const parts = [
-    stageLabel(options.stage),
-    `倍率 ${seriesLabel(options.series, t)}`,
-    `理智药 ${options.medicine}`,
+    stageValueLabel(options.stage, t),
+    t(editor + 'fightSeries', { series: seriesLabel(options.series, t) }),
+    t(editor + 'fightMedicine', { count: options.medicine }),
   ]
   return options.planLabel ? `${options.planLabel} · ${parts.join(' · ')}` : parts.join(' · ')
 }

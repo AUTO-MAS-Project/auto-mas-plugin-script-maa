@@ -157,7 +157,7 @@
               </template>
               <a-select
                 :value="formData.task.infrast_mode"
-                :options="INFRAST_MODE_OPTIONS"
+                :options="infrastModeOptions"
                 :disabled="loading"
                 @change="emitSave('task.infrast_mode', $event)"
               />
@@ -260,14 +260,17 @@ import type { DepotMaintainPlanEditorState } from '../depot/useDepotMaintainPlan
 import type { ActivityItem } from '../../shared/types'
 import { currentMonthMarker, currentWeekMarker, getGameDayOffset } from './periodMarkers'
 import {
-  ANNIHILATION_STAGE_OPTIONS as annihilationStageOptions,
-  ANNIHILATION_WEEKDAY_OPTIONS as annihilationWeekdayOptions,
-  INFRAST_MODE_OPTIONS,
+  annihilationStages,
+  annihilationWeekdays,
+  infrastModes,
   summarizeAnnihilation,
   summarizeInfrast,
 } from './taskSummaries'
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
+const annihilationStageOptions = computed(() => annihilationStages(t))
+const annihilationWeekdayOptions = computed(() => annihilationWeekdays(locale.value))
+const infrastModeOptions = computed(() => infrastModes(t))
 
 type SelectOption = { label: string; value: string }
 // 基建班次选项：时段由后端随选项下发（前端拿不到 data.custom_infrast）
@@ -314,11 +317,11 @@ const emit = defineEmits<{
 }>()
 const emitSave = (key: string, value: any) => emit('save', key, value)
 
-const dailyTasks = [
+const dailyTasks = computed(() => [
   { key: 'if_recruit', label: t('plugins.maa_adapter.edit.maaRecruit') },
   { key: 'if_mall', label: t('plugins.maa_adapter.edit.maaMall') },
   { key: 'if_award', label: t('core.edit.claimRewards') },
-] as const
+] as const)
 
 const annihilationEnabled = computed(() => formData.value.task.annihilation !== 'Close')
 
@@ -345,7 +348,9 @@ const annihilationSummary = computed(() =>
   summarizeAnnihilation(
     formData.value.task.annihilation,
     formData.value.task.annihilation_start_weekday || 'Monday',
-    annihilationCompletedThisWeek.value
+    annihilationCompletedThisWeek.value,
+    locale.value,
+    t
   )
 )
 
@@ -420,7 +425,8 @@ const infrastSummary = computed(() => {
   return summarizeInfrast(
     formData.value.task.if_infrast,
     formData.value.task.infrast_mode,
-    customLabel
+    customLabel,
+    t
   )
 })
 
