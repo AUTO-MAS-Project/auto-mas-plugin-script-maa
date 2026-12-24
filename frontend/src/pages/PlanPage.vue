@@ -38,7 +38,7 @@ async function editFields(batch: PluginPanelChange[]) {
   error.value = ''
   try {
     const result = await panel.saveConfig(edited, panel.editPhase)
-    if (!result.ok) throw new Error(result.message || '保存失败')
+    if (!result.ok) throw new Error(result.message || panel.t('panel.editor.saveFailed'))
   } catch (cause) {
     report(cause)
   }

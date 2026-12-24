@@ -86,6 +86,15 @@ async def test_enable_fetches_owned_cache_and_mounts_stage_endpoints(
         )
         assert response.json()["code"] == 200
         assert any(item["value"] == "1-7" for item in response.json()["data"])
+        assert all("open_days" not in row for row in response.json()["data"])
+        localized = await client.post(
+            "/api/plugin/maa_adapter/stages/options",
+            json={"type": "User", "server": "Bilibili", "include_label_hints": True},
+        )
+        labels = {row["value"]: row for row in localized.json()["data"]}
+        assert labels["CE-6"]["open_days"] == [2, 4, 6, 7]
+        assert labels["*"]["open_days"] == []
+        assert "open_days" not in labels["1-7"]
         overview = (await client.post("/api/plugin/maa_adapter/stages/overview")).json()
         assert "YoStarEN" in overview["data"]
         assert requests == [{}]

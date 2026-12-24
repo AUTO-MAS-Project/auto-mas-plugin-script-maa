@@ -1,6 +1,7 @@
 <!-- auto-mas:i18n
 {
   "display_name_i18n": {
+    "ja": "MAA アダプター",
     "de_DE": "MAA-Adapter",
     "sv_SE": "MAA-adapter",
     "zh_TW": "MAA 專項",
@@ -8,6 +9,7 @@
     "en": "MAA Adapter"
   },
   "description_i18n": {
+    "ja": "MAA 専用のスクリプトアダプター。",
     "de_DE": "Spezialisierter Skriptadapter für MAA.",
     "sv_SE": "Specialanpassad skriptadapter för MAA.",
     "zh_TW": "MAA 專項適配外掛",
@@ -15,6 +17,7 @@
     "en": "MAA specialized script adapter"
   },
   "tags_i18n": {
+    "ja": ["スクリプトアダプター", "アークナイツ"],
     "de_DE": ["Skriptadapter", "Arknights"],
     "sv_SE": ["Skriptadapter", "Arknights"],
     "zh_TW": ["專項適配","明日方舟"],

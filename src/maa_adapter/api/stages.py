@@ -3,9 +3,11 @@
 from typing import Literal
 
 from auto_mas_core import Plugin
-from auto_mas_core.host.models_schema import ComboBoxItem, ComboBoxOut, OutBase
+from auto_mas_core.host.models_schema import ComboBoxItem, OutBase
 from fastapi import APIRouter
 from pydantic import BaseModel, ConfigDict
+
+from maa_adapter.constants import RESOURCE_STAGE_DATE_TEXT, RESOURCE_STAGE_INFO
 
 StageKind = Literal[
     "User",
@@ -24,6 +26,23 @@ StageKind = Literal[
 class MaaStageOptionsIn(BaseModel):
     type: StageKind = "User"
     server: str = "Official"
+    include_label_hints: bool = False
+
+
+class MaaStageOption(ComboBoxItem):
+    # None → leave upstream/custom labels alone; [] → translate without a schedule.
+    open_days: list[int] | None = None
+
+
+class MaaStageOptionsOut(OutBase):
+    data: list[MaaStageOption]
+
+
+_OPEN_DAYS = {
+    row["value"]: row["days"]
+    for row in RESOURCE_STAGE_INFO
+    if row["value"] in RESOURCE_STAGE_DATE_TEXT
+}
 
 
 class MaaResourceActivity(BaseModel):
@@ -83,17 +102,25 @@ router = APIRouter(prefix="/api/plugin/maa_adapter/stages", tags=["MAA"])
 
 
 @router.post(
-    "/options", response_model=ComboBoxOut, openapi_extra={"x-auto-mas-mcp": True}
+    "/options",
+    response_model=MaaStageOptionsOut,
+    response_model_exclude_none=True,
+    openapi_extra={"x-auto-mas-mcp": True},
 )
-async def get_maa_stage_options(body: MaaStageOptionsIn) -> ComboBoxOut:
+async def get_maa_stage_options(body: MaaStageOptionsIn) -> MaaStageOptionsOut:
     """按关卡池和服务器读取插件缓存对应的选项，不将候选列表用作封闭枚举。"""
     service = Plugin.services.require("arknights.stage_info")
-    return ComboBoxOut(
-        data=[
-            ComboBoxItem(**item)
-            for item in await service(body.type, server=body.server)
-        ]
-    )
+    options = []
+    for item in await service(body.type, server=body.server):
+        value = item["value"]
+        days = None
+        if body.include_label_hints:
+            if value in _OPEN_DAYS:
+                days = _OPEN_DAYS[value] if body.type == "User" else []
+            elif value in {"-", "*"}:
+                days = []
+        options.append(MaaStageOption(**item, open_days=days))
+    return MaaStageOptionsOut(data=options)
 
 
 @router.post("/overview", response_model=MaaStageOverviewOut)

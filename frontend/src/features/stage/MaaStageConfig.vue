@@ -115,11 +115,7 @@
           <!-- 计划模式：显示只读文本 -->
           <div v-if="isPlanMode" class="plan-mode-display">
             <div class="plan-value">
-              {{
-                displayStage === '-'
-                  ? t('core.edit.currentOrLast')
-                  : displayStage || t('core.edit.none')
-              }}
+              {{ stageValueLabel(displayStage, t) }}
             </div>
             <a-tooltip>
               <template #title>
@@ -153,11 +149,7 @@
           <!-- 计划模式：显示只读文本 -->
           <div v-if="isPlanMode" class="plan-mode-display">
             <div class="plan-value">
-              {{
-                displayStage1 === '-'
-                  ? t('core.edit.currentOrLast')
-                  : displayStage1 || t('core.edit.none')
-              }}
+              {{ stageValueLabel(displayStage1, t) }}
             </div>
             <a-tooltip>
               <template #title>
@@ -189,11 +181,7 @@
           <!-- 计划模式：显示只读文本 -->
           <div v-if="isPlanMode" class="plan-mode-display">
             <div class="plan-value">
-              {{
-                displayStage2 === '-'
-                  ? t('core.edit.currentOrLast')
-                  : displayStage2 || t('core.edit.none')
-              }}
+              {{ stageValueLabel(displayStage2, t) }}
             </div>
             <a-tooltip>
               <template #title>
@@ -225,11 +213,7 @@
           <!-- 计划模式：显示只读文本 -->
           <div v-if="isPlanMode" class="plan-mode-display">
             <div class="plan-value">
-              {{
-                displayStage3 === '-'
-                  ? t('core.edit.currentOrLast')
-                  : displayStage3 || t('core.edit.none')
-              }}
+              {{ stageValueLabel(displayStage3, t) }}
             </div>
             <a-tooltip>
               <template #title>
@@ -260,7 +244,7 @@ import { useI18n } from '../../shared/i18n'
 import { CalendarOutlined } from '@ant-design/icons-vue'
 import { FieldLabelWithHint } from '@auto-mas/ui'
 import StageSelector from './StageSelector.vue'
-import { seriesOptions } from './stage'
+import { seriesOptions, stageValueLabel } from './stage'
 
 const { t } = useI18n()
 
