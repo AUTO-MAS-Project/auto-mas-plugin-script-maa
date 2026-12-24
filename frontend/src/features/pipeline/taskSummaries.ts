@@ -97,14 +97,21 @@ export const summarizeFight = (
     enabled: boolean
     planLabel?: string
     stage: string
+    stage1?: string
+    stage2?: string
+    stage3?: string
     series: string
     medicine: number
   },
   t: Translate
 ) => {
   if (!options.enabled) return ''
+  // 与 backup.py _compose_stage_text 同口径：按顺序列出非禁用槽位，全部禁用时回退为“当前/上次”。
+  const activeStages = [options.stage, options.stage1, options.stage2, options.stage3]
+    .filter((value): value is string => value !== undefined && value !== '' && value !== '-')
+    .map(value => stageValueLabel(value, t))
   const parts = [
-    stageValueLabel(options.stage, t),
+    activeStages.length ? activeStages.join(' / ') : stageValueLabel('*', t),
     t(editor + 'fightSeries', { series: seriesLabel(options.series, t) }),
     t(editor + 'fightMedicine', { count: options.medicine }),
   ]

@@ -172,6 +172,9 @@ export function useStageState(options: {
                   ?.label || ''
               : '',
             stage: displayStage.value,
+            stage1: displayStage1.value,
+            stage2: displayStage2.value,
+            stage3: displayStage3.value,
             series: displaySeriesNumb.value,
             medicine: displayMedicineNumb.value,
           },

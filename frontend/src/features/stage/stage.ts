@@ -44,7 +44,13 @@ export interface StageOption extends Option {
 type Translate = (key: string) => string
 
 export const stageValueLabel = (value: string, t: Translate) =>
-  value === '*' ? t('core.edit.currentOrLast') : !value || value === '-' ? t('core.edit.none') : value
+  value === '*'
+    ? t('core.edit.currentOrLast')
+    : value === '-'
+      ? t('plugins.maa_adapter.panel.editor.stageLabels.disabled')
+      : !value
+        ? t('core.edit.none')
+        : value
 
 export function localizeStageOption(option: StageOption, locale: string, panelT: Translate): Option {
   if (!option.open_days) return option
