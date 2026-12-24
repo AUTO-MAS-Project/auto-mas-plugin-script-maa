@@ -2262,14 +2262,8 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
 
             # 培养目标未完成不算整轮错误，不根据培养失败计数触发重试。
             # 最终失败结论以 MAA 收尾日志为准，已完成的仓库识别或刷关子链不能覆盖它。
-            if (
-                failed_log
-                or any(self.task_dict.values())
-                or any(
-                    log.rfind(f"任务出错: {name}") > log.rfind(f"完成任务: {name}")
-                    for name in re.findall(r"任务出错: ([^\r\n]+)", log)
-                )
-            ):
+            # 子任务告警可能早于父任务成功；不推翻 MAA 明确宣告整轮成功。
+            if failed_log or any(self.task_dict.values()):
                 await self.cur_user_log.set_state(status="MAA 部分任务执行失败")
             else:
                 await self.cur_user_log.set_state(status="Success!")
