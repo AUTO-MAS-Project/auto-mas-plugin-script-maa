@@ -41,7 +41,7 @@
 
 发行包名为 **`auto-mas-maa-adapter`**，Python 导入名和插件 ID 为 **`maa_adapter`**。
 当前开发版依赖 **`auto-mas-core==5.10.0b2.dev6`** 与 Python 3.12。AUTO-MAS 5.10.0-beta.1 可继续使用 0.1.8。
-自 1.0.0b4 起还需要启用 SignFlow 核心插件（`signflow>=0.1.2,<0.2`）。无需安装便笺、抽卡或登录工具。
+MAA 专项还需要启用 SignFlow 核心插件（`auto-mas-signflow>=0.1.2,<0.2`）。无需安装便笺、抽卡或登录工具。
 插件从市场安装后，不需要单独安装 MAA 适配源码。
 
 PyPI Trusted Publishing、构建、打标签发布及市场安装验证见 [发布说明](docs/PUBLISHING.md)。
