@@ -580,6 +580,8 @@
   "plugins.maa_adapter.script.config.run.task_transition_method.options.NoAction": "直接切换账号",
   "plugins.maa_adapter.script.config.run.task_transition_method.options.ExitGame": "重启明日方舟",
   "plugins.maa_adapter.script.config.run.task_transition_method.options.ExitEmulator": "重启模拟器",
+  "plugins.maa_adapter.script.config.run.close_emulator_after_finish.label": "托管正常完成后关闭模拟器",
+  "plugins.maa_adapter.script.config.run.close_emulator_after_finish.tip": "关闭此项后仅在整个托管正常完成时保留模拟器；切换账号、失败重试及手动停止仍按原设置执行，MAA 本体仍会退出。",
   "plugins.maa_adapter.script.config.updates.label": "更新接管",
   "plugins.maa_adapter.script.config.updates.takeover_enabled.label": "接管更新",
   "plugins.maa_adapter.script.config.updates.package_mode.label": "更新方式",

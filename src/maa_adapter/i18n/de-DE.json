@@ -580,6 +580,8 @@
   "plugins.maa_adapter.script.config.run.task_transition_method.options.NoAction": "Konto direkt wechseln",
   "plugins.maa_adapter.script.config.run.task_transition_method.options.ExitGame": "Arknights neu starten",
   "plugins.maa_adapter.script.config.run.task_transition_method.options.ExitEmulator": "Emulator neu starten",
+  "plugins.maa_adapter.script.config.run.close_emulator_after_finish.label": "Emulator nach einem erfolgreichen verwalteten Lauf schließen",
+  "plugins.maa_adapter.script.config.run.close_emulator_after_finish.tip": "Deaktivieren, um den Emulator nach dem erfolgreichen Abschluss des gesamten verwalteten Laufs geöffnet zu lassen. Kontowechsel, Wiederholungen und manuelle Stopps bleiben unverändert; MAA wird weiterhin beendet.",
   "plugins.maa_adapter.script.config.updates.label": "Update-Übernahme",
   "plugins.maa_adapter.script.config.updates.takeover_enabled.label": "Updates übernehmen",
   "plugins.maa_adapter.script.config.updates.package_mode.label": "Update-Methode",

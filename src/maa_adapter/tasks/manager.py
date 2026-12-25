@@ -153,6 +153,7 @@ class MaaManager(UserExpander[MaaConfig]):
         self.maintenance_only = False
         self._maintenance_skipped = set()
         self.emulator_needs_close = False
+        self._restart_emulator_before_next_account = False
         self.begin_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         self._rollup_image_pairs = []
         self._default_user = None
@@ -172,7 +173,39 @@ class MaaManager(UserExpander[MaaConfig]):
         # 每批任务最多尝试一次更新；新 MaaManager 实例会重新检查。
         self._maa_update_checked = False
 
+    def _keep_emulator_on_success(self) -> bool:
+        """Only leave our bound emulator online after a successful managed run."""
+        statuses = {user.status for user in self.script_info.users.values()}
+        return (
+            not self.script_config.run.close_emulator_after_finish
+            and self.execution_mode == "AutoProxy"
+            and self.prepared
+            and self.check_result == "Pass"
+            and not self.stopped_manually
+            and self.error is None
+            and not self._cleanup_failed
+            and not self._updater_running
+            and "完成" in statuses
+            and statuses <= {"完成", "跳过"}
+        )
+
     async def finish(self) -> None:
+        keep_emulator = self._keep_emulator_on_success()
+        completed = False
+        try:
+            await self._finish(keep_emulator=keep_emulator)
+            completed = True
+        finally:
+            # A failure while restoring MAA's original configuration is not a
+            # normal managed completion. Keep the usual emulator cleanup then.
+            if (
+                keep_emulator
+                and (not completed or self.stopped_manually)
+                and self.emulator_needs_close
+            ):
+                self.emulator_needs_close = not await close_emulator(self)
+
+    async def _finish(self, *, keep_emulator: bool) -> None:
         """停止更新预检查，登记待恢复安装并完成专项收尾，最后恢复临时配置和释放资源访问。"""
         try:
             # 预检查只属于本轮；主动中止或异常也必须回收，避免跨脚本后无法停止。
@@ -187,7 +220,7 @@ class MaaManager(UserExpander[MaaConfig]):
                         logger.warning(
                             f"MAA 本体更新: 保存恢复登记失败，仍尝试原生还原: {error}"
                         )
-                await self._business_final()
+                await self._business_final(keep_emulator=keep_emulator)
             finally:
                 try:
                     if self.prepared and not self.maintenance_only:
@@ -623,6 +656,9 @@ class MaaManager(UserExpander[MaaConfig]):
                     reason="今日代理次数已达上限, 跳过该账号",
                 )
                 return
+            if self._restart_emulator_before_next_account:
+                self._restart_emulator_before_next_account = False
+                await child._close_emulator()
             self._active_proxy_task = child
             await self.update_game_before_run(child)
             result = child.game_update_result
@@ -905,10 +941,10 @@ class MaaManager(UserExpander[MaaConfig]):
                     "未确认 MAA 已完成更新，已停止后续账号任务，请先完成更新"
                 )
 
-    async def _business_final(self):
+    async def _business_final(self, *, keep_emulator: bool = False):
         """运行结束后的收尾工作"""
         try:
-            if self.emulator_needs_close:
+            if self.emulator_needs_close and not keep_emulator:
                 self.emulator_needs_close = not await close_emulator(self)
             if self.maintenance_only:
                 return

@@ -96,6 +96,10 @@ class MaaConfig(ScriptEntry):
             legacy(group="Run", name="TaskTransitionMethod"),
         ] = Field(default_factory=lambda: "ExitEmulator", description="任务切换方式")
 
+        close_emulator_after_finish: Annotated[bool, ui(span=8)] = Field(
+            default=True, description="托管正常完成后关闭模拟器"
+        )
+
         proxy_times_limit: Annotated[
             int,
             Field(ge=0, le=9999),

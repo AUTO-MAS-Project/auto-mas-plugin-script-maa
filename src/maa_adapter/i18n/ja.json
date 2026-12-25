@@ -580,6 +580,8 @@
   "plugins.maa_adapter.script.config.run.task_transition_method.options.NoAction": "そのままアカウントを切り替える",
   "plugins.maa_adapter.script.config.run.task_transition_method.options.ExitGame": "アークナイツを再起動",
   "plugins.maa_adapter.script.config.run.task_transition_method.options.ExitEmulator": "エミュレーターを再起動",
+  "plugins.maa_adapter.script.config.run.close_emulator_after_finish.label": "正常に管理実行が完了したらエミュレーターを終了する",
+  "plugins.maa_adapter.script.config.run.close_emulator_after_finish.tip": "オフにすると、管理実行全体が正常終了した場合のみエミュレーターを起動したままにします。アカウント切り替え、再試行、手動停止の動作は変わらず、MAA 本体は終了します。",
   "plugins.maa_adapter.script.config.updates.label": "更新の引き受け",
   "plugins.maa_adapter.script.config.updates.takeover_enabled.label": "更新を引き受ける",
   "plugins.maa_adapter.script.config.updates.package_mode.label": "更新方式",
