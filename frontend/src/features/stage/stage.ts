@@ -100,3 +100,67 @@ export function useStageOptions(
   )
   return computed(() => options.value.map(o => localizeStageOption(o, panel.locale.value, panel.t)))
 }
+
+export function stagePoolKeyOf(dayKey: string): string {
+  return weekdays.includes(dayKey) ? dayKey[0].toUpperCase() + dayKey.slice(1) : 'ALL'
+}
+
+export function useStageOptionsByPool(
+  panel: PluginPanelContext,
+  poolKeys: () => string[],
+  server: () => string,
+  report: (cause: unknown) => void
+) {
+  const rawPools = shallowRef<Record<string, StageOption[]>>({})
+  const inflight = new Set<string>()
+
+  watch(
+    [poolKeys, server],
+    ([pools, region]) => {
+      if (!region) return
+      const missing = [...new Set(pools)].filter(
+        pool => !(pool in rawPools.value) && !inflight.has(`${pool}/${region}`)
+      )
+      if (!missing.length) return
+      for (const pool of missing) {
+        const key = `${pool}/${region}`
+        inflight.add(key)
+        panelRequest<{ data: StageOption[] }>(panel, 'POST', '/stages/options', {
+          type: pool,
+          server: region,
+          include_label_hints: true,
+        })
+          .then(response => {
+            if (server() !== region) return
+            rawPools.value = { ...rawPools.value, [pool]: response.data }
+          })
+          .catch(error => {
+            if (server() === region) report(error)
+          })
+          .finally(() => {
+            inflight.delete(key)
+          })
+      }
+    },
+    { immediate: true }
+  )
+
+  watch(server, () => {
+    rawPools.value = {}
+  })
+
+  const localizedPools = computed<Record<string, Option[]>>(() => {
+    const out: Record<string, Option[]> = {}
+    for (const [pool, list] of Object.entries(rawPools.value)) {
+      out[pool] = list.map(o => localizeStageOption(o, panel.locale.value, panel.t))
+    }
+    return out
+  })
+
+  const isPoolLoaded = (dayKey: string) => stagePoolKeyOf(dayKey) in rawPools.value
+  const getOptions = (dayKey: string): Option[] => localizedPools.value[stagePoolKeyOf(dayKey)] ?? []
+  const getBaseValues = (dayKey: string): Set<string> =>
+    new Set((rawPools.value[stagePoolKeyOf(dayKey)] ?? []).map(o => o.value || '-'))
+
+  return { rawPools, isPoolLoaded, getOptions, getBaseValues }
+}
