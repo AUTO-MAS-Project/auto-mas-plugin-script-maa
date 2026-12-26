@@ -673,7 +673,12 @@ const dataCellClass = (dayKey: string) => ({
 
 .maa-day-head.is-today {
   color: var(--ant-color-primary);
-  box-shadow: inset 0 -2px 0 var(--ant-color-primary);
+  background: color-mix(in srgb, var(--ant-color-primary) 7%, var(--ant-color-fill-quaternary));
+  border-bottom-color: var(--ant-color-primary-border);
+  box-shadow:
+    inset 1px 0 0 var(--ant-color-primary-border),
+    inset -1px 0 0 var(--ant-color-primary-border),
+    inset 0 -2px 0 var(--ant-color-primary);
 }
 
 .maa-today-dot {
@@ -687,8 +692,16 @@ const dataCellClass = (dayKey: string) => ({
   transition: background-color 0.16s ease;
 }
 
+/* 明暗主题下都保留「今天」列清晰的横纵分格线 */
 .maa-day-cell.is-today-col {
-  background: var(--ant-color-primary-bg);
+  background: color-mix(in srgb, var(--ant-color-primary) 5%, transparent);
+  border-bottom-color: color-mix(
+    in srgb,
+    var(--ant-color-primary) 18%,
+    var(--ant-color-border-secondary)
+  );
+  border-right-color: var(--ant-color-primary-border);
+  box-shadow: inset 1px 0 0 var(--ant-color-primary-border);
 }
 
 .maa-wide-cell {
@@ -697,7 +710,12 @@ const dataCellClass = (dayKey: string) => ({
 }
 
 .maa-wide-cell.is-primary-slot {
-  background: linear-gradient(90deg, var(--ant-color-primary-bg) 0%, transparent 55%);
+  background: transparent;
+  border-bottom-color: color-mix(
+    in srgb,
+    var(--ant-color-primary) 18%,
+    var(--ant-color-border-secondary)
+  );
 }
 
 .maa-wide-cell.is-empty-slot {
