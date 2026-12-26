@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { DownOutlined, QuestionCircleOutlined } from '@ant-design/icons-vue'
 import { usePanel, type PluginPanelChange, type PluginPanelContext } from '@auto-mas/host'
+import { NumberStepper, OptionCapsule } from '@auto-mas/ui'
 import { planEditorKey } from '../features/stage/planEditorKey'
 import {
   labelWeekday,
@@ -95,6 +96,13 @@ const quickSeriesValues = ['0', '1', '2', '4', '6', '10'].filter(
 const extraSeriesValues = Array.from({ length: maxSeries }, (_, index) => String(index + 1)).filter(
   value => !quickSeriesValues.includes(value)
 )
+const seriesCapsuleOptions = computed(() => [
+  ...quickSeriesValues.map(value => ({
+    label: value === '0' ? t('seriesAuto') : value,
+    value,
+  })),
+  { label: t('notSwitch'), value: '-1' },
+])
 
 function cellValue(dayKey: string, field: string): string | number {
   const value = config.value[dayKey]?.[field]
@@ -118,11 +126,6 @@ function onMedicineChange(dayKey: string, next: string | number | null) {
   const num = Number(next)
   if (!Number.isFinite(num) || num < 0 || num > 9999) return
   void editFields([{ group: dayKey, field: 'medicine_numb', value: num }])
-}
-
-function stepAllMedicine(delta: number) {
-  const next = Math.min(Math.max(allMedicine.value + delta, 0), 9999)
-  if (next !== allMedicine.value) onMedicineChange('all', next)
 }
 
 function onSelectChange(dayKey: string, field: string, value: unknown) {
@@ -302,34 +305,15 @@ const dataCellClass = (dayKey: string) => ({
               <th class="maa-spine-cell">{{ t('medicine_numb') }}</th>
               <td v-if="mode === 'ALL'" class="maa-wide-cell">
                 <div class="maa-cell-fade maa-wide-inner">
-                  <div class="maa-stepper">
-                    <button
-                      type="button"
-                      class="maa-step-btn"
-                      :disabled="disabled || allMedicine <= 0"
-                      @click="stepAllMedicine(-1)"
-                    >
-                      −
-                    </button>
-                    <a-input-number
-                      :value="allMedicine"
-                      :min="0"
-                      :max="9999"
-                      :controls="false"
-                      :bordered="false"
-                      :disabled="disabled"
-                      class="maa-step-input"
-                      @update:value="onMedicineChange('all', $event)"
-                    />
-                    <button
-                      type="button"
-                      class="maa-step-btn"
-                      :disabled="disabled || allMedicine >= 9999"
-                      @click="stepAllMedicine(1)"
-                    >
-                      +
-                    </button>
-                  </div>
+                  <NumberStepper
+                    class="maa-all-stepper"
+                    :model-value="allMedicine"
+                    :min="0"
+                    :max="9999"
+                    :disabled="disabled"
+                    :aria-label="t('medicine_numb')"
+                    @update:model-value="onMedicineChange('all', $event)"
+                  />
                   <span class="maa-inline-hint">{{ t('medicineZeroHint') }}</span>
                 </div>
               </td>
@@ -355,55 +339,41 @@ const dataCellClass = (dayKey: string) => ({
               <th class="maa-spine-cell">{{ t('series_numb') }}</th>
               <td v-if="mode === 'ALL'" class="maa-wide-cell">
                 <div class="maa-cell-fade maa-wide-inner">
-                  <div class="maa-series-pills">
-                    <button
-                      v-for="val in quickSeriesValues"
-                      :key="val"
-                      type="button"
-                      class="maa-series-pill"
-                      :class="{ active: allSeries === val }"
+                  <OptionCapsule
+                    :value="allSeries"
+                    :options="seriesCapsuleOptions"
+                    :disabled="disabled"
+                    :aria-label="t('series_numb')"
+                    @update:value="onSelectChange('all', 'series_numb', $event)"
+                  />
+                  <a-dropdown
+                    v-if="extraSeriesValues.length"
+                    :trigger="['click']"
+                    :disabled="disabled"
+                  >
+                    <a-button
+                      shape="round"
+                      class="maa-series-more"
+                      :type="isExtraSeriesActive ? 'primary' : 'default'"
+                      :ghost="isExtraSeriesActive"
                       :disabled="disabled"
-                      @click="onSelectChange('all', 'series_numb', val)"
                     >
-                      {{ val === '0' ? t('seriesAuto') : val }}
-                    </button>
-                    <a-dropdown
-                      v-if="extraSeriesValues.length"
-                      :trigger="['click']"
-                      :disabled="disabled"
-                    >
-                      <button
-                        type="button"
-                        class="maa-series-pill maa-series-more"
-                        :class="{ active: isExtraSeriesActive }"
-                        :disabled="disabled"
+                      {{ isExtraSeriesActive ? allSeries : t('moreSeries') }}
+                      <DownOutlined class="maa-more-icon" />
+                    </a-button>
+                    <template #overlay>
+                      <a-menu
+                        @click="
+                          ({ key }: { key: string | number }) =>
+                            onSelectChange('all', 'series_numb', key)
+                        "
                       >
-                        {{ isExtraSeriesActive ? allSeries : t('moreSeries') }}
-                        <DownOutlined class="maa-more-icon" />
-                      </button>
-                      <template #overlay>
-                        <a-menu
-                          @click="
-                            ({ key }: { key: string | number }) =>
-                              onSelectChange('all', 'series_numb', key)
-                          "
-                        >
-                          <a-menu-item v-for="val in extraSeriesValues" :key="val">
-                            {{ val }}
-                          </a-menu-item>
-                        </a-menu>
-                      </template>
-                    </a-dropdown>
-                    <button
-                      type="button"
-                      class="maa-series-pill"
-                      :class="{ active: allSeries === '-1' }"
-                      :disabled="disabled"
-                      @click="onSelectChange('all', 'series_numb', '-1')"
-                    >
-                      {{ t('notSwitch') }}
-                    </button>
-                  </div>
+                        <a-menu-item v-for="val in extraSeriesValues" :key="val">
+                          {{ val }}
+                        </a-menu-item>
+                      </a-menu>
+                    </template>
+                  </a-dropdown>
                 </div>
               </td>
               <template v-else>
@@ -800,93 +770,15 @@ const dataCellClass = (dayKey: string) => ({
   color: var(--ant-color-text-tertiary);
 }
 
-.maa-stepper {
-  display: inline-flex;
-  align-items: center;
-  border: 1px solid var(--ant-color-border);
-  border-radius: 7px;
-  background: var(--ant-color-bg-container);
-  overflow: hidden;
-}
-
-.maa-step-btn {
-  width: 28px;
-  height: 28px;
-  border: none;
-  background: transparent;
-  color: var(--ant-color-text-secondary);
-  font-size: 14px;
-  cursor: pointer;
-}
-
-.maa-step-btn:hover:not(:disabled) {
-  background: var(--ant-color-fill-tertiary);
-  color: var(--ant-color-text);
-}
-
-.maa-step-btn:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
-}
-
-.maa-step-input {
-  width: 52px;
-  border-left: 1px solid var(--ant-color-border-secondary) !important;
-  border-right: 1px solid var(--ant-color-border-secondary) !important;
-  border-radius: 0 !important;
-}
-
-.maa-step-input :deep(.ant-input-number-input) {
-  text-align: center;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  height: 28px;
-  padding: 0 4px;
-}
-
-.maa-series-pills {
-  display: inline-flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 2px;
-  padding: 2px;
-  border-radius: 7px;
-  border: 1px solid var(--ant-color-border-secondary);
-  background: var(--ant-color-fill-quaternary);
-}
-
-.maa-series-pill {
-  padding: 4px 10px;
-  border: none;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--ant-color-text-secondary);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.maa-series-pill:hover:not(:disabled) {
-  color: var(--ant-color-text);
-  background: var(--ant-color-fill-tertiary);
-}
-
-.maa-series-pill.active {
-  background: var(--ant-color-primary-bg);
-  color: var(--ant-color-primary);
-  font-weight: 600;
-}
-
-.maa-series-pill:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
+.maa-all-stepper {
+  width: 148px;
 }
 
 .maa-series-more {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  font-variant-numeric: tabular-nums;
 }
 
 .maa-more-icon {
