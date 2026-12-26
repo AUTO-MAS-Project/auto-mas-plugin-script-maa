@@ -580,6 +580,8 @@
   "plugins.maa_adapter.script.config.run.task_transition_method.options.NoAction": "Byt konto direkt",
   "plugins.maa_adapter.script.config.run.task_transition_method.options.ExitGame": "Starta om Arknights",
   "plugins.maa_adapter.script.config.run.task_transition_method.options.ExitEmulator": "Starta om emulatorn",
+  "plugins.maa_adapter.script.config.run.close_emulator_after_finish.label": "Stäng emulatorn efter en lyckad hanterad körning",
+  "plugins.maa_adapter.script.config.run.close_emulator_after_finish.tip": "Stäng av för att låta emulatorn fortsätta köra när hela den hanterade körningen har slutförts. Kontobyten, återförsök och manuella stopp ändras inte; MAA avslutas fortfarande.",
   "plugins.maa_adapter.script.config.updates.label": "Uppdateringshantering",
   "plugins.maa_adapter.script.config.updates.takeover_enabled.label": "Ta över uppdateringar",
   "plugins.maa_adapter.script.config.updates.package_mode.label": "Uppdateringsmetod",

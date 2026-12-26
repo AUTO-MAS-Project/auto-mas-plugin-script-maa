@@ -212,6 +212,34 @@ async def test_editor_blocks_and_scoped_routes(monkeypatch, isolated_app_paths):
         name=NAME, page="script"
     )
 
+    # The mounted script panel renders the full run group, including this
+    # persisted opt-out. Exercise the same get/update routes as the editor.
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.post("/api/scripts/get", json={"scriptId": script_id})
+        assert response.status_code == response.json()["code"] == 200
+        document = response.json()["data"][script_id]
+        assert document["run"]["close_emulator_after_finish"] is True
+        assert any(
+            hint["field"] == "close_emulator_after_finish" and hint["editable"]
+            for hint in document["ui"]["hints"]["run"]
+        )
+        response = await client.post(
+            "/api/scripts/update",
+            json={
+                "scriptId": script_id,
+                "data": {"run": {"close_emulator_after_finish": False}},
+            },
+        )
+        assert response.status_code == response.json()["code"] == 200
+        fetched = await client.post("/api/scripts/get", json={"scriptId": script_id})
+        assert (
+            fetched.json()["data"][script_id]["run"]["close_emulator_after_finish"]
+            is False
+        )
+        assert script.run.close_emulator_after_finish is False
+
     user_uid, user = await Config.add_user(script_id)
     user_id = str(user_uid)
     _, documents = await Config.get_user(script_id, user_id)

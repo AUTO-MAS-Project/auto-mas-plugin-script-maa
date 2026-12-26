@@ -2404,8 +2404,20 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
             await self._save_failure_shot(current_log)
 
         if self.script_config.run.task_transition_method == "ExitEmulator":
-            logger.info("账号任务结束, 关闭模拟器")
-            await self._close_emulator()
+            if (
+                not self.script_config.run.close_emulator_after_finish
+                and if_success
+                and not self.stopped_manually
+                and self.error is None
+            ):
+                # Restart only before the next admitted account. The final
+                # successful account may leave the emulator online.
+                self.expander._restart_emulator_before_next_account = (
+                    self.expander.emulator_needs_close
+                )
+            else:
+                logger.info("账号任务结束, 关闭模拟器")
+                await self._close_emulator()
 
         await self.run_user_scripts_after(self.cur_user_config)
 

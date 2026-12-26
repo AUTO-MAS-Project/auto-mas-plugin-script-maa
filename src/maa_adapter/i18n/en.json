@@ -580,6 +580,8 @@
   "plugins.maa_adapter.script.config.run.task_transition_method.options.NoAction": "Switch the account directly",
   "plugins.maa_adapter.script.config.run.task_transition_method.options.ExitGame": "Restart Arknights",
   "plugins.maa_adapter.script.config.run.task_transition_method.options.ExitEmulator": "Restart the emulator",
+  "plugins.maa_adapter.script.config.run.close_emulator_after_finish.label": "Close the emulator after a successful managed run",
+  "plugins.maa_adapter.script.config.run.close_emulator_after_finish.tip": "Turn off to keep the emulator running when the entire managed run completes successfully. Account switching, failure retries and manual stops are unchanged; MAA still exits.",
   "plugins.maa_adapter.script.config.updates.label": "Update takeover",
   "plugins.maa_adapter.script.config.updates.takeover_enabled.label": "Take over updates",
   "plugins.maa_adapter.script.config.updates.package_mode.label": "Update method",
