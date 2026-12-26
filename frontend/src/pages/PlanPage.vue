@@ -13,11 +13,6 @@ import {
   weekdays,
 } from '../features/stage/stage'
 
-interface PlanTableRow {
-  key: string
-  taskName: string
-}
-
 interface StageSelectOption {
   label: string
   value: string
@@ -57,7 +52,7 @@ async function editFields(batch: PluginPanelChange[]): Promise<boolean> {
   }
 }
 
-// 模式和轮换天数由宿主计划卡片顶部与轮换条编辑，面板只展示对应生效列。
+// 模式与轮换天数由宿主顶部与固定日程带编辑，本页只保持左轴行锚点不变并切换右侧列区。
 const info = computed(() => config.value.info ?? {})
 const mode = computed(() => String(info.value.mode || 'ALL'))
 const rotateDays = computed(() => {
@@ -75,6 +70,7 @@ const dayKeys = computed(() => {
 })
 
 const todayWeekday = computed(() => weekdays[(new Date().getDay() + 6) % 7])
+const isScrollable = computed(() => mode.value === 'Rotate' && dayKeys.value.length > 7)
 
 const requiredPools = computed(() => [...new Set(dayKeys.value.map(stagePoolKeyOf))])
 const { rawPools, isPoolLoaded, getOptions, getBaseValues } = useStageOptionsByPool(
@@ -84,40 +80,12 @@ const { rawPools, isPoolLoaded, getOptions, getBaseValues } = useStageOptionsByP
   report
 )
 
-const columnTitle = (key: string) =>
-  weekdays.includes(key) ? labelWeekday(key, locale.value, 'short') : t('day', { day: key.slice(3) })
-
-const columns = computed(() => [
-  {
-    title: t('field'),
-    dataIndex: 'taskName',
-    key: 'taskName',
-    width: 112,
-    fixed: 'left' as const,
-    align: 'center' as const,
-  },
-  ...dayKeys.value.map(key => ({
-    title: columnTitle(key),
-    dataIndex: key,
-    key,
-    width: mode.value === 'Weekly' ? undefined : 120,
-    align: 'center' as const,
-    className: mode.value === 'Weekly' && key === todayWeekday.value ? 'maa-plan-col-today' : '',
-  })),
-])
-
-const rowDefs = computed<PlanTableRow[]>(() => [
-  { key: 'medicine_numb', taskName: t('medicine_numb') },
-  { key: 'series_numb', taskName: t('series_numb') },
-  ...stageCodes.map(key => ({ key, taskName: t(key) })),
-])
-
-const rows = computed(() =>
-  rowDefs.value.map(row => ({
-    ...row,
-    ...Object.fromEntries(dayKeys.value.map(day => [day, cellValue(day, row.key)])),
-  }))
-)
+const columnTitle = (key: string) => {
+  if (key === 'all') return t('ALL')
+  return weekdays.includes(key)
+    ? labelWeekday(key, locale.value, 'short')
+    : t('day', { day: key.slice(3) })
+}
 
 const maxSeries = maxSeriesForServer('Official')
 const seriesOpts = computed(() => seriesOptions(maxSeries, t('seriesAuto'), t('notSwitch')))
@@ -127,8 +95,6 @@ const quickSeriesValues = ['0', '1', '2', '4', '6', '10'].filter(
 const extraSeriesValues = Array.from({ length: maxSeries }, (_, index) => String(index + 1)).filter(
   value => !quickSeriesValues.includes(value)
 )
-
-const columnKeyOf = (key: unknown) => String(key ?? '')
 
 function cellValue(dayKey: string, field: string): string | number {
   const value = config.value[dayKey]?.[field]
@@ -220,7 +186,8 @@ const customStageList = computed(() => [
   ]),
 ])
 const customStageSet = computed(() => new Set(customStageList.value))
-const isCustomStage = (stage: string) => Boolean(stage && stage !== '-' && customStageSet.value.has(stage))
+const isCustomStage = (stage: string) =>
+  Boolean(stage && stage !== '-' && customStageSet.value.has(stage))
 
 function usedStagesInColumn(dayKey: string): Set<string> {
   const used = new Set<string>()
@@ -285,254 +252,280 @@ async function commitCustomStage(index: 0 | 1 | 2 | 3) {
   }
   if (await editFields(edits)) savedCustomStages.value[index] = next
 }
+
+const headerCellClass = (dayKey: string) => ({
+  'is-today': mode.value === 'Weekly' && dayKey === todayWeekday.value,
+})
+const dataCellClass = (dayKey: string) => ({
+  'is-today-col': mode.value === 'Weekly' && dayKey === todayWeekday.value,
+})
 </script>
 
 <template>
   <div class="maa-plan-root">
     <a-alert v-if="error" type="error" show-icon closable :message="error" @close="error = ''" />
 
-    <!-- 全局模式：按「作战参数」与「刷取顺序」语义分区 -->
-    <template v-if="mode === 'ALL'">
-      <section class="maa-sub-panel">
-        <div class="maa-sub-header">
-          <span class="maa-sub-title">{{ t('battleParams') }}</span>
-          <span class="maa-sub-hint">{{ t('battleParamsHint') }}</span>
-        </div>
-        <div class="maa-params-row">
-          <div class="maa-param-item">
-            <span class="maa-param-label">{{ t('medicine_numb') }}</span>
-            <div class="maa-stepper">
-              <button
-                type="button"
-                class="maa-step-btn"
-                :disabled="disabled || allMedicine <= 0"
-                @click="stepAllMedicine(-1)"
+    <!-- 统一左轴骨架：三模式共用相同的表头/分组/6 行垂直坐标，切换时零跳动 -->
+    <div class="maa-axis-shell" :class="{ 'is-scrollable': isScrollable }">
+      <div class="maa-axis-scroll">
+        <table class="maa-axis-table" :class="`mode-${mode}`">
+          <thead>
+            <tr class="maa-row-header">
+              <th class="maa-spine-cell">{{ t('field') }}</th>
+              <th
+                v-for="dayKey in dayKeys"
+                :key="dayKey"
+                class="maa-day-head"
+                :class="headerCellClass(dayKey)"
               >
-                −
-              </button>
-              <a-input-number
-                :value="allMedicine"
-                :min="0"
-                :max="9999"
-                :controls="false"
-                :bordered="false"
-                :disabled="disabled"
-                class="maa-step-input"
-                @update:value="onMedicineChange('all', $event)"
-              />
-              <button
-                type="button"
-                class="maa-step-btn"
-                :disabled="disabled || allMedicine >= 9999"
-                @click="stepAllMedicine(1)"
-              >
-                +
-              </button>
-            </div>
-            <span class="maa-sub-hint">{{ t('medicineZeroHint') }}</span>
-          </div>
-
-          <span class="maa-param-sep" />
-
-          <div class="maa-param-item">
-            <span class="maa-param-label">{{ t('series_numb') }}</span>
-            <div class="maa-series-pills">
-              <button
-                v-for="val in quickSeriesValues"
-                :key="val"
-                type="button"
-                class="maa-series-pill"
-                :class="{ active: allSeries === val }"
-                :disabled="disabled"
-                @click="onSelectChange('all', 'series_numb', val)"
-              >
-                {{ val === '0' ? t('seriesAuto') : val }}
-              </button>
-              <a-dropdown v-if="extraSeriesValues.length" :trigger="['click']" :disabled="disabled">
-                <button
-                  type="button"
-                  class="maa-series-pill maa-series-more"
-                  :class="{ active: isExtraSeriesActive }"
-                  :disabled="disabled"
-                >
-                  {{ isExtraSeriesActive ? allSeries : t('moreSeries') }}
-                  <DownOutlined class="maa-more-icon" />
-                </button>
-                <template #overlay>
-                  <a-menu @click="({ key }: { key: string | number }) => onSelectChange('all', 'series_numb', key)">
-                    <a-menu-item v-for="val in extraSeriesValues" :key="val">{{ val }}</a-menu-item>
-                  </a-menu>
-                </template>
-              </a-dropdown>
-              <button
-                type="button"
-                class="maa-series-pill"
-                :class="{ active: allSeries === '-1' }"
-                :disabled="disabled"
-                @click="onSelectChange('all', 'series_numb', '-1')"
-              >
-                {{ t('notSwitch') }}
-              </button>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <section class="maa-sub-panel">
-        <div class="maa-sub-header">
-          <span class="maa-sub-title">{{ t('stageOrder') }}</span>
-          <span class="maa-sub-hint">{{ t('stageOrderHint') }}</span>
-        </div>
-        <div class="maa-stage-chain">
-          <template v-for="(field, index) in stageCodes" :key="field">
-            <span v-if="index > 0" class="maa-chain-arrow">→</span>
-            <div
-              class="maa-stage-slot"
-              :class="{
-                primary: index === 0,
-                empty: index > 0 && String(cellValue('all', field)) === '-',
-              }"
-            >
-              <div class="maa-slot-head">
-                <span class="maa-slot-badge">
-                  <span class="maa-slot-num">{{ index + 1 }}</span>
-                  {{ t(field) }}
-                </span>
-                <span class="maa-slot-meta">
-                  {{
-                    index === 0
-                      ? t('priorityFirst')
-                      : String(cellValue('all', field)) === '-'
-                        ? t('priorityOptional')
-                        : t('priorityFallback')
-                  }}
-                </span>
-              </div>
-              <a-select
-                :value="String(cellValue('all', field))"
-                :allow-clear="false"
-                :bordered="false"
-                :disabled="disabled"
-                class="maa-slot-select"
-                :class="{ 'maa-plan-custom-selected': isCustomStage(String(cellValue('all', field))) }"
-                @update:value="onSelectChange('all', field, $event)"
-              >
-                <a-select-option
-                  v-for="option in getStageOptions('all', String(cellValue('all', field)))"
-                  :key="option.value"
-                  :value="option.value"
-                  :disabled="option.disabled"
-                >
-                  <span
-                    :style="
-                      isCustomStage(option.value)
-                        ? { color: 'var(--ant-color-primary)', fontWeight: '500' }
-                        : undefined
-                    "
-                  >
-                    {{ option.label }}
+                <span class="maa-day-head-text">
+                  {{ columnTitle(dayKey) }}
+                  <span v-if="mode === 'Weekly' && dayKey === todayWeekday" class="maa-today-dot">
+                    · {{ t('today') }}
                   </span>
-                </a-select-option>
-              </a-select>
-            </div>
-          </template>
-        </div>
-      </section>
-    </template>
+                </span>
+              </th>
+            </tr>
+          </thead>
 
-    <!-- 周计划（7 列） / 多天轮换（N 列）：零禁用废列 -->
-    <a-table
-      v-else
-      :key="`maa-plan-table-${mode}-${dayKeys.length}`"
-      :columns="columns"
-      :data-source="rows"
-      :pagination="false"
-      :bordered="true"
-      :scroll="mode === 'Rotate' && dayKeys.length > 7 ? { x: 'max-content' } : undefined"
-      size="middle"
-      class="maa-plan-table"
-    >
-      <template #headerCell="{ column }">
-        <template v-if="mode === 'Weekly' && column.key === todayWeekday">
-          <span class="maa-today-header">{{ column.title }} · {{ t('today') }}</span>
-        </template>
-        <template v-else>{{ column.title }}</template>
-      </template>
+          <tbody>
+            <!-- 分组 1：作战参数 -->
+            <tr class="maa-row-group">
+              <th class="maa-spine-cell maa-group-label">{{ t('battleParams') }}</th>
+              <td :colspan="dayKeys.length" class="maa-group-rail">
+                <span class="maa-group-hint">{{ t('battleParamsHint') }}</span>
+              </td>
+            </tr>
 
-      <template #bodyCell="{ column, record }">
-        <template v-if="column.key === 'taskName'">
-          <span class="maa-row-label">{{ record.taskName }}</span>
-        </template>
+            <!-- 理智药 -->
+            <tr class="maa-row-param">
+              <th class="maa-spine-cell">{{ t('medicine_numb') }}</th>
+              <td v-if="mode === 'ALL'" class="maa-wide-cell">
+                <div class="maa-cell-fade maa-wide-inner">
+                  <div class="maa-stepper">
+                    <button
+                      type="button"
+                      class="maa-step-btn"
+                      :disabled="disabled || allMedicine <= 0"
+                      @click="stepAllMedicine(-1)"
+                    >
+                      −
+                    </button>
+                    <a-input-number
+                      :value="allMedicine"
+                      :min="0"
+                      :max="9999"
+                      :controls="false"
+                      :bordered="false"
+                      :disabled="disabled"
+                      class="maa-step-input"
+                      @update:value="onMedicineChange('all', $event)"
+                    />
+                    <button
+                      type="button"
+                      class="maa-step-btn"
+                      :disabled="disabled || allMedicine >= 9999"
+                      @click="stepAllMedicine(1)"
+                    >
+                      +
+                    </button>
+                  </div>
+                  <span class="maa-inline-hint">{{ t('medicineZeroHint') }}</span>
+                </div>
+              </td>
+              <template v-else>
+                <td v-for="dayKey in dayKeys" :key="dayKey" class="maa-day-cell" :class="dataCellClass(dayKey)">
+                  <a-input-number
+                    :value="Number(cellValue(dayKey, 'medicine_numb'))"
+                    size="small"
+                    :min="0"
+                    :max="9999"
+                    :controls="false"
+                    :bordered="false"
+                    :disabled="disabled"
+                    class="maa-plan-cell-input"
+                    @update:value="onMedicineChange(dayKey, $event)"
+                  />
+                </td>
+              </template>
+            </tr>
 
-        <template v-else-if="record.key === 'medicine_numb'">
-          <a-input-number
-            :value="Number(cellValue(columnKeyOf(column.key), record.key))"
-            size="small"
-            :min="0"
-            :max="9999"
-            :controls="false"
-            :bordered="false"
-            :disabled="disabled"
-            class="maa-plan-table-cell-input"
-            @update:value="onMedicineChange(columnKeyOf(column.key), $event)"
-          />
-        </template>
+            <!-- 代理倍率 -->
+            <tr class="maa-row-param">
+              <th class="maa-spine-cell">{{ t('series_numb') }}</th>
+              <td v-if="mode === 'ALL'" class="maa-wide-cell">
+                <div class="maa-cell-fade maa-wide-inner">
+                  <div class="maa-series-pills">
+                    <button
+                      v-for="val in quickSeriesValues"
+                      :key="val"
+                      type="button"
+                      class="maa-series-pill"
+                      :class="{ active: allSeries === val }"
+                      :disabled="disabled"
+                      @click="onSelectChange('all', 'series_numb', val)"
+                    >
+                      {{ val === '0' ? t('seriesAuto') : val }}
+                    </button>
+                    <a-dropdown
+                      v-if="extraSeriesValues.length"
+                      :trigger="['click']"
+                      :disabled="disabled"
+                    >
+                      <button
+                        type="button"
+                        class="maa-series-pill maa-series-more"
+                        :class="{ active: isExtraSeriesActive }"
+                        :disabled="disabled"
+                      >
+                        {{ isExtraSeriesActive ? allSeries : t('moreSeries') }}
+                        <DownOutlined class="maa-more-icon" />
+                      </button>
+                      <template #overlay>
+                        <a-menu
+                          @click="
+                            ({ key }: { key: string | number }) =>
+                              onSelectChange('all', 'series_numb', key)
+                          "
+                        >
+                          <a-menu-item v-for="val in extraSeriesValues" :key="val">
+                            {{ val }}
+                          </a-menu-item>
+                        </a-menu>
+                      </template>
+                    </a-dropdown>
+                    <button
+                      type="button"
+                      class="maa-series-pill"
+                      :class="{ active: allSeries === '-1' }"
+                      :disabled="disabled"
+                      @click="onSelectChange('all', 'series_numb', '-1')"
+                    >
+                      {{ t('notSwitch') }}
+                    </button>
+                  </div>
+                </div>
+              </td>
+              <template v-else>
+                <td v-for="dayKey in dayKeys" :key="dayKey" class="maa-day-cell" :class="dataCellClass(dayKey)">
+                  <a-select
+                    :value="String(cellValue(dayKey, 'series_numb'))"
+                    :options="seriesOpts"
+                    :allow-clear="false"
+                    :bordered="false"
+                    :disabled="disabled"
+                    size="small"
+                    class="maa-plan-cell-input"
+                    @update:value="onSelectChange(dayKey, 'series_numb', $event)"
+                  />
+                </td>
+              </template>
+            </tr>
 
-        <template v-else-if="record.key === 'series_numb'">
-          <a-select
-            :value="String(cellValue(columnKeyOf(column.key), record.key))"
-            :options="seriesOpts"
-            :allow-clear="false"
-            :bordered="false"
-            :disabled="disabled"
-            size="small"
-            class="maa-plan-table-cell-input"
-            @update:value="onSelectChange(columnKeyOf(column.key), record.key, $event)"
-          />
-        </template>
+            <!-- 分组 2：刷取顺序 -->
+            <tr class="maa-row-group">
+              <th class="maa-spine-cell maa-group-label">{{ t('stageOrder') }}</th>
+              <td :colspan="dayKeys.length" class="maa-group-rail">
+                <span class="maa-group-hint">{{ t('stageOrderHint') }}</span>
+              </td>
+            </tr>
 
-        <template v-else>
-          <a-select
-            :value="String(cellValue(columnKeyOf(column.key), record.key))"
-            :allow-clear="false"
-            :bordered="false"
-            :disabled="disabled"
-            size="small"
-            class="maa-plan-table-cell-input"
-            :class="{
-              'maa-plan-custom-selected': isCustomStage(
-                String(cellValue(columnKeyOf(column.key), record.key))
-              ),
-              'maa-plan-disabled-selected':
-                String(cellValue(columnKeyOf(column.key), record.key)) === '-',
-            }"
-            @update:value="onSelectChange(columnKeyOf(column.key), record.key, $event)"
-          >
-            <a-select-option
-              v-for="option in getStageOptions(
-                columnKeyOf(column.key),
-                String(cellValue(columnKeyOf(column.key), record.key))
-              )"
-              :key="option.value"
-              :value="option.value"
-              :disabled="option.disabled"
+            <!-- 主关卡 + 备选关卡 1~3 -->
+            <tr
+              v-for="(field, index) in stageCodes"
+              :key="field"
+              class="maa-row-stage"
+              :class="{ 'is-primary-row': index === 0 }"
             >
-              <span
-                :style="
-                  isCustomStage(option.value)
-                    ? { color: 'var(--ant-color-primary)', fontWeight: '500' }
-                    : undefined
-                "
-              >
-                {{ option.label }}
-              </span>
-            </a-select-option>
-          </a-select>
-        </template>
-      </template>
-    </a-table>
+              <th class="maa-spine-cell">
+                <span class="maa-slot-spine">
+                  <span class="maa-slot-num" :class="{ primary: index === 0 }">{{ index + 1 }}</span>
+                  <span class="maa-slot-name">{{ t(field) }}</span>
+                </span>
+              </th>
 
-    <!-- 底部自定义关卡轻量条 -->
+              <td
+                v-if="mode === 'ALL'"
+                class="maa-wide-cell"
+                :class="{
+                  'is-primary-slot': index === 0,
+                  'is-empty-slot': index > 0 && String(cellValue('all', field)) === '-',
+                }"
+              >
+                <div class="maa-cell-fade maa-wide-inner maa-stage-wide">
+                  <a-select
+                    :value="String(cellValue('all', field))"
+                    :allow-clear="false"
+                    :bordered="false"
+                    :disabled="disabled"
+                    class="maa-stage-wide-select"
+                    :class="{
+                      'maa-plan-custom-selected': isCustomStage(String(cellValue('all', field))),
+                      'maa-plan-disabled-selected': String(cellValue('all', field)) === '-',
+                    }"
+                    @update:value="onSelectChange('all', field, $event)"
+                  >
+                    <a-select-option
+                      v-for="option in getStageOptions('all', String(cellValue('all', field)))"
+                      :key="option.value"
+                      :value="option.value"
+                      :disabled="option.disabled"
+                    >
+                      <span
+                        :style="
+                          isCustomStage(option.value)
+                            ? { color: 'var(--ant-color-primary)', fontWeight: '500' }
+                            : undefined
+                        "
+                      >
+                        {{ option.label }}
+                      </span>
+                    </a-select-option>
+                  </a-select>
+                </div>
+              </td>
+
+              <template v-else>
+                <td v-for="dayKey in dayKeys" :key="dayKey" class="maa-day-cell" :class="dataCellClass(dayKey)">
+                  <a-select
+                    :value="String(cellValue(dayKey, field))"
+                    :allow-clear="false"
+                    :bordered="false"
+                    :disabled="disabled"
+                    size="small"
+                    class="maa-plan-cell-input"
+                    :class="{
+                      'maa-plan-custom-selected': isCustomStage(String(cellValue(dayKey, field))),
+                      'maa-plan-disabled-selected': String(cellValue(dayKey, field)) === '-',
+                    }"
+                    @update:value="onSelectChange(dayKey, field, $event)"
+                  >
+                    <a-select-option
+                      v-for="option in getStageOptions(dayKey, String(cellValue(dayKey, field)))"
+                      :key="option.value"
+                      :value="option.value"
+                      :disabled="option.disabled"
+                    >
+                      <span
+                        :style="
+                          isCustomStage(option.value)
+                            ? { color: 'var(--ant-color-primary)', fontWeight: '500' }
+                            : undefined
+                        "
+                      >
+                        {{ option.label }}
+                      </span>
+                    </a-select-option>
+                  </a-select>
+                </td>
+              </template>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- 底部自定义关卡轻量条：与上方固定行高配合，三模式切换时 Y 坐标完全锁定 -->
     <div class="maa-custom-bar">
       <a-tooltip :title="t('customStageTip')">
         <span class="maa-custom-title">
@@ -563,60 +556,230 @@ async function commitCustomStage(index: 0 | 1 | 2 | 3) {
 .maa-plan-root {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
 }
 
-.maa-sub-panel {
-  background: var(--ant-color-fill-quaternary);
+.maa-axis-shell {
   border: 1px solid var(--ant-color-border-secondary);
   border-radius: 10px;
-  padding: 14px 18px;
+  background: var(--ant-color-bg-container);
+  overflow: hidden;
 }
 
-.maa-sub-header {
-  display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: 10px;
-  margin-bottom: 12px;
+.maa-axis-scroll {
+  overflow-x: auto;
 }
 
-.maa-sub-title {
+.maa-axis-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  table-layout: fixed;
+}
+
+.maa-axis-table.mode-Rotate {
+  min-width: 100%;
+}
+
+.maa-axis-shell.is-scrollable .maa-axis-table {
+  width: max-content;
+  min-width: 100%;
+}
+
+/* 所有行高全部锁定，切模式时左轴与底部条 0px 位移 */
+.maa-row-header th {
+  height: 42px;
+  background: var(--ant-color-fill-quaternary);
+  border-bottom: 1px solid var(--ant-color-border-secondary);
   font-size: 12px;
   font-weight: 600;
-  color: var(--ant-color-text);
+  color: var(--ant-color-text-secondary);
 }
 
-.maa-sub-hint {
-  font-size: 11px;
-  color: var(--ant-color-text-tertiary);
+.maa-row-group th,
+.maa-row-group td {
+  height: 28px;
+  background: var(--ant-color-fill-quaternary);
+  border-bottom: 1px solid var(--ant-color-border-secondary);
 }
 
-.maa-params-row {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 18px 24px;
+.maa-row-param th,
+.maa-row-param td {
+  height: 48px;
+  border-bottom: 1px solid var(--ant-color-border-secondary);
 }
 
-.maa-param-item {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 10px;
+.maa-row-stage th,
+.maa-row-stage td {
+  height: 50px;
+  border-bottom: 1px solid var(--ant-color-border-secondary);
 }
 
-.maa-param-label {
+.maa-axis-table tbody tr:last-child th,
+.maa-axis-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+/* 固定左轴脊柱：永远钉在屏幕左侧同一位置 */
+.maa-spine-cell {
+  width: 148px;
+  min-width: 148px;
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  background: var(--ant-color-bg-container);
+  border-right: 1px solid var(--ant-color-border-secondary);
+  text-align: left;
+  padding: 0 14px;
   font-size: 12px;
   font-weight: 500;
   color: var(--ant-color-text-secondary);
   white-space: nowrap;
 }
 
-.maa-param-sep {
-  width: 1px;
-  height: 22px;
-  background: var(--ant-color-border-secondary);
+.maa-group-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ant-color-text);
+  letter-spacing: 0.02em;
+}
+
+.maa-group-rail {
+  padding: 0 14px;
+  text-align: left;
+}
+
+.maa-group-hint {
+  font-size: 11px;
+  color: var(--ant-color-text-tertiary);
+}
+
+.maa-day-head {
+  padding: 0 6px;
+  text-align: center;
+  border-right: 1px solid var(--ant-color-border-secondary);
+  white-space: nowrap;
+}
+
+.maa-axis-table.mode-Rotate .maa-day-head,
+.maa-axis-table.mode-Rotate .maa-day-cell {
+  min-width: 112px;
+}
+
+.maa-day-head:last-child,
+.maa-day-cell:last-child {
+  border-right: none;
+}
+
+.maa-day-head.is-today {
+  color: var(--ant-color-primary);
+  box-shadow: inset 0 -2px 0 var(--ant-color-primary);
+}
+
+.maa-today-dot {
+  font-weight: 600;
+}
+
+.maa-day-cell {
+  padding: 0 4px;
+  text-align: center;
+  border-right: 1px solid var(--ant-color-border-secondary);
+  transition: background-color 0.16s ease;
+}
+
+.maa-day-cell.is-today-col {
+  background: var(--ant-color-primary-bg);
+}
+
+.maa-wide-cell {
+  padding: 0 16px;
+  text-align: left;
+}
+
+.maa-wide-cell.is-primary-slot {
+  background: linear-gradient(90deg, var(--ant-color-primary-bg) 0%, transparent 55%);
+}
+
+.maa-wide-cell.is-empty-slot {
+  opacity: 0.72;
+}
+
+.maa-wide-inner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.maa-stage-wide {
+  justify-content: flex-start;
+  flex-wrap: nowrap;
+}
+
+.maa-stage-wide-select {
+  flex: 1;
+  max-width: 420px;
+}
+
+.maa-stage-wide-select :deep(.ant-select-selector) {
+  padding-inline: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  font-weight: 600;
+}
+
+.maa-slot-spine {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.maa-slot-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 17px;
+  height: 17px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  background: var(--ant-color-fill-secondary);
+  color: var(--ant-color-text-secondary);
+}
+
+.maa-slot-num.primary {
+  background: var(--ant-color-primary);
+  color: var(--ant-color-text-light-solid);
+}
+
+.maa-slot-name {
+  color: var(--ant-color-text-secondary);
+}
+
+.maa-row-stage.is-primary-row .maa-slot-name {
+  color: var(--ant-color-text);
+  font-weight: 600;
+}
+
+.maa-cell-fade {
+  animation: maa-fade-in 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes maa-fade-in {
+  from {
+    opacity: 0;
+    transform: translateX(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.maa-inline-hint {
+  font-size: 12px;
+  color: var(--ant-color-text-tertiary);
 }
 
 .maa-stepper {
@@ -671,7 +834,7 @@ async function commitCustomStage(index: 0 | 1 | 2 | 3) {
   padding: 2px;
   border-radius: 7px;
   border: 1px solid var(--ant-color-border-secondary);
-  background: var(--ant-color-bg-container);
+  background: var(--ant-color-fill-quaternary);
 }
 
 .maa-series-pill {
@@ -712,145 +875,30 @@ async function commitCustomStage(index: 0 | 1 | 2 | 3) {
   font-size: 10px;
 }
 
-.maa-stage-chain {
-  display: grid;
-  grid-template-columns:
-    minmax(200px, 1.4fr) 16px minmax(140px, 1fr) 16px minmax(140px, 1fr) 16px minmax(140px, 1fr);
-  align-items: stretch;
-  gap: 6px;
-}
-
-.maa-chain-arrow {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--ant-color-text-tertiary);
-  font-size: 13px;
-}
-
-.maa-stage-slot {
-  background: var(--ant-color-bg-container);
-  border: 1px solid var(--ant-color-border);
-  border-radius: 8px;
-  padding: 10px 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-}
-
-.maa-stage-slot.primary {
-  border-color: var(--ant-color-primary-border);
-  background: linear-gradient(180deg, var(--ant-color-primary-bg) 0%, var(--ant-color-bg-container) 100%);
-}
-
-.maa-stage-slot.empty {
-  background: transparent;
-  border-style: dashed;
-  border-color: var(--ant-color-border-secondary);
-}
-
-.maa-slot-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  font-size: 11px;
-}
-
-.maa-slot-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-weight: 600;
-  color: var(--ant-color-text-secondary);
-  white-space: nowrap;
-}
-
-.maa-stage-slot.primary .maa-slot-badge {
-  color: var(--ant-color-primary);
-}
-
-.maa-slot-num {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 16px;
-  height: 16px;
-  border-radius: 4px;
-  font-size: 10px;
-  background: var(--ant-color-fill-secondary);
-  color: var(--ant-color-text-secondary);
-}
-
-.maa-stage-slot.primary .maa-slot-num {
-  background: var(--ant-color-primary);
-  color: var(--ant-color-text-light-solid);
-}
-
-.maa-slot-meta {
-  color: var(--ant-color-text-tertiary);
-  white-space: nowrap;
-}
-
-.maa-slot-select {
+.maa-plan-cell-input {
   width: 100%;
+  min-width: 78px;
 }
 
-.maa-slot-select :deep(.ant-select-selector) {
-  padding-inline: 0 !important;
-  background: transparent !important;
-  box-shadow: none !important;
-  font-weight: 600;
-}
-
-.maa-stage-slot.empty .maa-slot-select :deep(.ant-select-selection-item) {
-  font-weight: 400;
-  color: var(--ant-color-text-tertiary);
-}
-
-.maa-plan-table :deep(.ant-table-tbody > tr > td) {
-  text-align: center;
-}
-
-.maa-plan-table :deep(.maa-plan-col-today) {
-  background: var(--ant-color-primary-bg) !important;
-}
-
-.maa-today-header {
-  color: var(--ant-color-primary);
-  font-weight: 600;
-}
-
-.maa-row-label {
-  font-weight: 500;
-  color: var(--ant-color-text-secondary);
-}
-
-.maa-plan-table-cell-input {
-  width: 100%;
-  min-width: 88px;
-}
-
-.maa-plan-table-cell-input.ant-input-number {
+.maa-plan-cell-input.ant-input-number {
   border: none !important;
   background: transparent !important;
   box-shadow: none !important;
 }
 
-.maa-plan-table-cell-input :deep(.ant-input-number-input),
-.maa-plan-table-cell-input :deep(.ant-select-selection-item),
-.maa-plan-table-cell-input :deep(.ant-select-selection-placeholder) {
+.maa-plan-cell-input :deep(.ant-input-number-input),
+.maa-plan-cell-input :deep(.ant-select-selection-item),
+.maa-plan-cell-input :deep(.ant-select-selection-placeholder) {
   text-align: center;
   width: 100%;
   margin-inline-start: 0 !important;
 }
 
-.maa-plan-table-cell-input :deep(.ant-input-number-handler-wrap) {
+.maa-plan-cell-input :deep(.ant-input-number-handler-wrap) {
   display: none;
 }
 
-.maa-plan-table-cell-input :deep(.ant-select-selector) {
+.maa-plan-cell-input :deep(.ant-select-selector) {
   border: none !important;
   box-shadow: none !important;
   background: transparent !important;
@@ -904,19 +952,7 @@ async function commitCustomStage(index: 0 | 1 | 2 | 3) {
   font-weight: 500;
 }
 
-@media (max-width: 960px) {
-  .maa-stage-chain {
-    grid-template-columns: 1fr;
-  }
-
-  .maa-chain-arrow {
-    display: none;
-  }
-
-  .maa-param-sep {
-    display: none;
-  }
-
+@media (max-width: 768px) {
   .maa-custom-inputs {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
