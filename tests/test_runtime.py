@@ -24,6 +24,9 @@ from maa_runtime import runtime as runtime
         ("independent", "flat"),
         ("native", "backup"),
         ("native", "corrupt"),
+        ("native", "corrupt-no-backup"),
+        ("native", "corrupt-both"),
+        ("native", "corrupt-backup-only"),
         ("native", "migrated"),
     ],
 )
@@ -49,10 +52,13 @@ async def test_auto_proxy_keeps_injected_connection_across_two_launches(
         "Start.RunDirectly": "False",
     }
     pending = {"Current": "Other", "Configurations": {"Default": {}, "Other": old}}
-    (folder / "gui.json.bak").write_text(json.dumps(pending), encoding="utf-8")
-    if legacy == "backup":
+    if legacy in {"corrupt-both", "corrupt-backup-only"}:
+        (folder / "gui.json.bak").write_bytes(b'{"Configurations":')
+    elif legacy != "corrupt-no-backup":
+        (folder / "gui.json.bak").write_text(json.dumps(pending), encoding="utf-8")
+    if legacy in {"backup", "corrupt-backup-only"}:
         (folder / "gui.json").unlink()
-    elif legacy == "corrupt":
+    elif legacy in {"corrupt", "corrupt-no-backup", "corrupt-both"}:
         (folder / "gui.json").write_bytes(b'{"Current":')
     else:
         document = old if legacy == "flat" else pending
@@ -97,14 +103,35 @@ async def test_auto_proxy_keeps_injected_connection_across_two_launches(
         assert Path(gui["ConnectSettings"]["AdbPath"]) == runtime.install / "adb.exe"
         assert gui["StartUpSettings"]["RunDirectly"] is True
         assert gui["StartUpSettings"]["StartEmulator"] is False
-        if legacy == "migrated":
-            assert launched["gui.json"] == archive["gui.json"]
-            assert launched["gui.json.bak"] == archive["gui.json.bak"]
+        if legacy in {
+            "migrated",
+            "corrupt-no-backup",
+            "corrupt-both",
+            "corrupt-backup-only",
+        }:
+            for name in ("gui.json", "gui.json.bak"):
+                assert launched.get(name) == archive.get(name)
         else:
             assert {"gui.json", "gui.json.bak"}.isdisjoint(launched)
         assert originals(live) == before
         assert originals(folder) == archive
         assert not list(live.glob(".mas-legacy-*"))
+
+
+def test_legacy_migration_propagates_read_error(tmp_path, monkeypatch):
+    from auto_mas_core.host.utils import io
+
+    from maa_adapter.native.runtime_config import isolate_pending_maa_migration
+
+    (tmp_path / "gui.json").write_bytes(b"{}")
+    (tmp_path / "gui.json.bak").write_bytes(b"{}")
+
+    def denied(path, **kwargs):
+        raise PermissionError(path)
+
+    monkeypatch.setattr(io, "read_dict_file", denied)
+    with pytest.raises(PermissionError):
+        isolate_pending_maa_migration(tmp_path, tmp_path / "Temp", script_id="test")
 
 
 @pytest.mark.parametrize("snapshot", ["absent", "changed"])

@@ -142,17 +142,18 @@ def isolate_pending_maa_migration(
     backup = config_dir / "gui.json.bak"
     # ConfigurationHelper.Load 在主文件无法载入时会从 .bak 恢复它。
     # 有效主文件已完成迁移时，即使备份仍带标记，也不要干预正常启动。
-    source = legacy if legacy.exists() else backup
-    if not source.exists():
+    for source in (legacy, backup):
+        if not source.exists():
+            continue
+        try:
+            data = _utils_io.read_dict_file(source, format=".json")
+        except _utils_io.ConfigCorruptedError:
+            logger.warning(f"无法解析 MAA 旧配置 {source.name}，跳过该迁移来源")
+            continue
+        break
+    else:
+        # MAA 无法解析任何旧配置时不会触发迁移。保留原件，继续用新版配置启动。
         return
-    try:
-        data = _utils_io.read_dict_file(source, format=".json")
-    except _utils_io.ConfigCorruptedError:
-        if source == backup or not backup.is_file():
-            raise
-        logger.warning("MAA 旧配置 gui.json 损坏，按启动顺序检查 gui.json.bak")
-        source = backup
-        data = _utils_io.read_dict_file(backup, format=".json")
 
     # MAA v6.23.3 ConfigConverter.ConvertConfig 以当前方案是否含该键为准，
     # 即使值为 False 也会重新迁移全部连接和启动设置。字段转换仍交给 MAA。
