@@ -150,6 +150,7 @@ from maa_adapter.native.depot_cache import (
     restore_depot_cache,
     snapshot_depot_cache,
 )
+from maa_adapter.native.diagnostics import failure_config, runtime_config_snapshot
 from maa_adapter.native.guide import MAA_GUIDE_SKIP_VALUES
 from maa_adapter.native.presets import (
     MAA_STAMINA_LEGACY_FILENAME,
@@ -321,6 +322,7 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
         self.emulator_info: DeviceInfo | None = None
         # 每次尝试都有独立日志，重试不能覆盖前一次的失败画面。
         self._failure_shots: dict[uuid.UUID, Path] = {}
+        self._runtime_configs: dict[uuid.UUID, bytes] = {}
         # 本账号的失败画面资源（标签+图片），manager 汇总「代理结果」时收集
         self.report_image_pairs: list[tuple[str, NotificationImage]] = []
         self.maa_log_monitor = LogMonitor(
@@ -1426,6 +1428,14 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
 
         gui_new_set["Gui"].update(MAA_GUIDE_SKIP_VALUES)
         _utils_io.write_file(self.maa_set_path / "gui.new.json", gui_new_set)
+        # 下一次重试和账号切换都会替换同一份文件，按本次日志保存脱敏副本。
+        if self.cur_user_log is not None:
+            try:
+                self._runtime_configs[self.cur_user_log.uid] = runtime_config_snapshot(
+                    gui_new_set
+                )
+            except (KeyError, TypeError, ValueError, AttributeError):
+                logger.warning("无法提取 MAA 运行配置诊断信息，本次历史不附配置")
         self._snapshot_maa_config()
         _utils_io.mark_native_config_injected(
             Path.cwd() / f"data/{self.script_info.script_id}/Temp",
@@ -2465,14 +2475,16 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
                         archive_mode="copy",
                     )
                 )
-            history_records.append(record)
+            history_records.append(
+                (record, self._runtime_configs.pop(log_item.uid, None))
+            )
 
         statistics: dict[str, object] = {
             key: value.value
             for key, value in aggregate_data(
                 [
                     HistoryAggregationItem(time=record.time, data=record.data)
-                    for record in history_records
+                    for record, _ in history_records
                 ]
             ).data.items()
         }
@@ -2579,11 +2591,13 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
             if not capture.done():
                 await asyncio.wait((capture,))
             attachment = None if capture.cancelled() else capture.result()
-            if attachment is not None and history_records[-1].status == "error":
-                history_records[-1].attachments.append(attachment)
-        for record in history_records:
+            last, _ = history_records[-1]
+            if attachment is not None and last.status == "error":
+                last.attachments.append(attachment)
+        for record, snapshot in history_records:
             try:
-                await History.record(record)
+                with failure_config(record, snapshot):
+                    await History.record(record)
             except HistorySaveError as error:
                 state = (
                     "记录已保存，部分内容归档失败"
