@@ -541,7 +541,7 @@
   "plugins.maa_adapter.edit.maaCultivateAutoRaiseDataUnavailable": "育成データを取得できないため、自動育成をスキップしました。オペレーター一覧を更新して再試行してください。素材周回は継続します。",
   "plugins.maa_adapter.edit.maaCultivateAutoRaiseUnsupported": "自動育成をスキップしました。MAA v6.19.0-beta.1 以降を使用し、MAA に「オペレーター育成」タスクがあることを確認してください。素材周回は継続します。",
   "plugins.maa_adapter.edit.maaCultivatePreparationUnavailable": "育成データを一時的に取得できないため、今回は育成を一時停止します。在庫維持と理性タスクは継続します。",
-  "plugins.maa_adapter.edit.maaCultivateSklandSyncFailed": "森空島の練度同期に失敗したため、今回の育成は一時停止しました。ネットワークを確認するか、森空島を再連携してください。日課と在庫維持は通常どおり実行します。",
+  "plugins.maa_adapter.edit.maaCultivateSklandSyncFailed": "森空島との同期に失敗しました。今回はこのアカウントのローカル認識データを使用します。",
   "plugins.maa_adapter.edit.maaCultivateTargetsDeferred": "必要な練度データがない育成目標は今回は保留し、目標はそのまま保持します。ほかの有効な目標は引き続き実行します。森空島の練度を同期してから再試行してください。",
   "plugins.maa_adapter.comp.configureMaa": "MAA を設定",
   "plugins.maa_adapter.scripts.mask.maaTitle": "MAA の設定中です",

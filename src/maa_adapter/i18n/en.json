@@ -541,7 +541,7 @@
   "plugins.maa_adapter.edit.maaCultivateAutoRaiseDataUnavailable": "Automatic training was skipped because training data is unavailable. Refresh the operator catalog and try again. Material farming continues.",
   "plugins.maa_adapter.edit.maaCultivateAutoRaiseUnsupported": "Automatic training was skipped. Use MAA v6.19.0-beta.1 or later and confirm that Operator Progression is available in MAA. Material farming continues.",
   "plugins.maa_adapter.edit.maaCultivatePreparationUnavailable": "Cultivation data is temporarily unavailable. Cultivation is paused for this run; stock keeping and sanity tasks continue.",
-  "plugins.maa_adapter.edit.maaCultivateSklandSyncFailed": "Skland progression sync failed, so cultivation is paused for this run. Check your network or bind Skland again. Daily tasks and depot maintenance continue as usual.",
+  "plugins.maa_adapter.edit.maaCultivateSklandSyncFailed": "Skland sync failed. This run will use this account’s local operator data.",
   "plugins.maa_adapter.edit.maaCultivateTargetsDeferred": "Cultivation goals missing the required progression data are deferred for this run and remain saved. Other valid goals continue. Sync progression from Skland, then retry.",
   "plugins.maa_adapter.comp.configureMaa": "Configure MAA",
   "plugins.maa_adapter.scripts.mask.maaTitle": "MAA configuration in progress",

@@ -541,7 +541,7 @@
   "plugins.maa_adapter.edit.maaCultivateAutoRaiseDataUnavailable": "自動培養未注入：培養資料暫時不可用，請重新整理幹員目錄後重試；材料刷取照常執行",
   "plugins.maa_adapter.edit.maaCultivateAutoRaiseUnsupported": "自動培養未注入：請使用 MAA v6.19.0-beta.1 或更新版本，並確認 MAA 中有「幹員培養」任務；材料刷取照常執行",
   "plugins.maa_adapter.edit.maaCultivatePreparationUnavailable": "養成資料暫時不可用，本輪養成已暫停；庫存保持與理智任務繼續執行",
-  "plugins.maa_adapter.edit.maaCultivateSklandSyncFailed": "森空島練度同步失敗，本輪養成已暫停；請檢查網路或重新繫結森空島，日常與庫存保持照常執行",
+  "plugins.maa_adapter.edit.maaCultivateSklandSyncFailed": "森空島練度同步失敗，本輪改用此帳號的本機辨識資料",
   "plugins.maa_adapter.edit.maaCultivateTargetsDeferred": "缺少所需練度資料的養成目標本輪暫緩並保留，其他有效目標繼續執行；可同步森空島練度後重試。",
   "plugins.maa_adapter.comp.configureMaa": "配置 MAA",
   "plugins.maa_adapter.scripts.mask.maaTitle": "正在進行MAA配置",
