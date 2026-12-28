@@ -5,6 +5,7 @@
 官服 + 同一份计划应正常下发，外服 + 0/-1 哨兵值应原样透传。
 """
 
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -431,3 +432,125 @@ async def test_cultivate_completion_survives_non_sanity_retry(
         )
         is True
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["unbound", "failed", "error", "missing", "synced"])
+async def test_cultivation_progress_source_in_routine_queue(
+    source, tmp_path, monkeypatch, plan_registry, no_stage_service
+):
+    """同步失败与未绑定共用本账号档案；收尾只有本轮观测才能确认达成。"""
+    from maa_adapter.config.user import MaaUserConfig
+    from maa_adapter.cultivate.service import DepotCultivateService
+    from maa_adapter.cultivate.types import (
+        CultivateDataSet,
+        DemandEntry,
+        DropEntry,
+        Progression,
+        StageMeta,
+    )
+    from maa_adapter.tasks import auto_proxy
+
+    plan_registry("1")
+    stub = _make_stub("1", "Official")
+    user = stub.cur_user_config = MaaUserConfig.build(file=tmp_path / "account.yaml")
+    await user.activate()
+    user.stage.stage_mode = "plan-uid"
+    user.task.if_cultivate = True
+    user.task.if_depot_maintain = False
+    user.task.if_event_depot_maintain = False
+    user.task.cultivate_all_owned = source == "error"
+    if source != "unbound":
+        user.task.cultivate_skland_account = "group"
+        user.task.cultivate_skland_uid = "123"
+    elite = {"operator_id": "char_1", "goals": [{"kind": "elite", "to_level": 1}]}
+    skill = {"operator_id": "char_2", "goals": [{"kind": "skill", "to_level": 7}]}
+    user.task.cultivate_targets = json.dumps([elite, skill])
+    await user.commit()
+    stub._missing_task_source_warned = set()
+    stub._cultivate_achievement_summary = []
+    stub._cultivate_collected_oper_box = False
+    stub._cultivate_collected_depot = False
+    stub._cultivate_archive_dir = lambda: tmp_path
+    stub._set_cultivate_notice = AutoProxyTask._set_cultivate_notice.__get__(stub)
+    stub._prepare_cultivate_injection = (
+        AutoProxyTask._prepare_cultivate_injection.__get__(stub)
+    )
+    stub._prepare_auto_cultivate_injection = (
+        AutoProxyTask._prepare_auto_cultivate_injection.__get__(stub)
+    )
+    monkeypatch.setattr(auto_proxy.Publisher, "send", AsyncMock())
+    fetch = AsyncMock(return_value=None)
+    if source == "synced":
+        fetch.return_value = ({"char_1": Progression.default()}, 1)
+    if source == "error":
+        fetch.side_effect = RuntimeError("service unavailable")
+    monkeypatch.setattr(auto_proxy.maa_api, "get_cultivate_skland_progression", fetch)
+    dataset = CultivateDataSet(
+        demands={"char_1": (DemandEntry("elite", "", 1, {"rock": 3}),)},
+        drops=(DropEntry("stage", "rock", 1, 0, None),),
+        stages={"stage": StageMeta("stage", "1-7", 6, None)},
+        recipes=(),
+        material_class={"rock": "farmable"},
+    )
+    monkeypatch.setattr(
+        auto_proxy,
+        "depot_cultivate_service",
+        DepotCultivateService(dataset_loader=AsyncMock(return_value=dataset)),
+    )
+    (tmp_path / "DepotData.json").write_text('{"data": {}, "syncTime": 1}')
+    archive = tmp_path / "OperBoxData.json"
+    if source != "missing":
+        archive.write_text(
+            '{"own_opers": [{"id":"char_1","elite":0},{"id":"char_2","elite":1}]}'
+        )
+
+    gui = await _dispatch(stub)
+    tasks = [t for t in gui["Configurations"]["Default"]["TaskQueue"] if t["IsEnable"]]
+    (update,) = [t for t in tasks if t["TaskType"] == "UserDataUpdate"]
+    assert update["UpdateOperBox"] is (source != "synced")
+    assert update["UpdateDepot"] and _fight_task(gui)["IsEnable"]
+    plans = [
+        plan
+        for t in tasks
+        if t["TaskType"] == "DepotMaintain"
+        for plan in t["PlanList"]
+    ]
+    assert [p["DropId"] for p in plans] == ([] if source == "missing" else ["rock"])
+    assert json.loads(user.task.cultivate_targets)[1] == skill
+    if source == "synced":
+        # 首次同步正常且更新数据已完成，补跑公招时同步失败也不得重刷。
+        fetch.return_value = None
+        stub._non_sanity_retry = True
+        stub.task_dict[update["Name"]] = False
+        stub.task_dict["Recruit"] = True
+        retry = await _dispatch(stub)
+        enabled = {
+            t["TaskType"]
+            for t in retry["Configurations"]["Default"]["TaskQueue"]
+            if t["IsEnable"]
+        }
+        assert enabled == {"StartUp", "Recruit"}
+        return
+    if source == "failed":
+        # 下轮恢复后优先使用森空岛，不沿用上一轮的回退状态。
+        fetch.return_value = ({"char_1": Progression(1, 1, {}, {})}, 2)
+        gui = await _dispatch(stub)
+        queue = gui["Configurations"]["Default"]["TaskQueue"]
+        (update,) = [t for t in queue if t["TaskType"] == "UserDataUpdate"]
+        assert not update["UpdateOperBox"]
+        assert not any(
+            t["TaskType"] == "DepotMaintain" and t["IsEnable"] for t in queue
+        )
+        assert json.loads(user.task.cultivate_targets) == [skill]
+        assert user.task.cultivate_skland_uid == "123"
+        return
+
+    archive.write_text('{"own_opers": [{"id":"char_1","name":"A","elite":1}]}')
+    stub._cultivate_collected_depot = True
+    await AutoProxyTask._finish_cultivate_round(stub)
+    assert len(json.loads(user.task.cultivate_targets)) == 2
+    stub._cultivate_collected_oper_box = True
+    await AutoProxyTask._finish_cultivate_round(stub)
+    assert json.loads(user.task.cultivate_targets) == [skill]
+    assert user.task.cultivate_skland_uid == ("" if source == "unbound" else "123")

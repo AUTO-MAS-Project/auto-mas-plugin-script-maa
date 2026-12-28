@@ -242,6 +242,7 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
     _cultivate_round_paused: bool = True
     _cultivate_execution_targets: tuple[OperatorTarget, ...] = ()
     _cultivate_progress_synced: bool = False
+    _cultivate_local_fallback: bool = False
     # 完成活动阶段后，其他任务重试不能重新领取该阶段药石额度。
     _event_depot_completed: bool = False
     # 普通库存重试时仍下发目标，已执行过的阶段不再领取药石额度。
@@ -898,27 +899,19 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
                 self._cultivate_collected_oper_box = False
                 self._cultivate_auto_raise_injected = False
                 return
-            # 培养会改变练度，必须重新查询，不能复用培养前的快照。
-            # 仅刷材料时沿用 TTL 缓存，保持既有请求次数。
-            skland = await maa_api.get_cultivate_skland_progression(
-                str(self.script_info.script_id),
-                str(self.cur_user_uid),
-                force=auto_raise_injected,
-            )
-            skland_bound = bool(
-                self.cur_user_config.task.cultivate_skland_account.strip()
-                and self.cur_user_config.task.cultivate_skland_uid.strip()
-            )
-            if skland_bound and not (skland and skland[0]):
-                logger.warning(
-                    f"账号 {self.cur_user_item.name} 森空岛练度刷新失败, 保留养成目标"
+            # 回退后按未绑定流程收尾，只用本轮干员识别确认达成。
+            # 森空岛正常时，培养会改变练度，必须重新查询；仅刷材料可沿用缓存。
+            skland = None
+            if not self._cultivate_local_fallback:
+                skland = await maa_api.get_cultivate_skland_progression(
+                    str(self.script_info.script_id),
+                    str(self.cur_user_uid),
+                    force=auto_raise_injected,
                 )
-                self._cultivate_collected_depot = False
-                self._cultivate_collected_oper_box = False
-                self._cultivate_auto_raise_injected = False
-                return
             # 库存识别不代表练度已更新；缺少本轮干员识别时保留原计划。
             if not (skland and skland[0]) and not self._cultivate_collected_oper_box:
+                self._cultivate_collected_depot = False
+                self._cultivate_auto_raise_injected = False
                 return
             context = ProviderContext(
                 maa_data_dir=self._cultivate_archive_dir(),
@@ -1013,8 +1006,7 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
 
         仅在开关开启且目标非空或托管全部干员时生效（Routine 门控由调用方负责）；数据集、
         练度、库存不可用时暂停本轮养成，保留普通库存及后续理智任务。
-        绑定森空岛后拉取失败时暂停自动培养，
-        不使用缺少本轮识别保障的旧练度档案。
+        森空岛拉取失败时按未绑定流程使用本账号档案，随正常队列更新干员练度。
 
         Returns:
             (养成刷取任务, 是否存在原始目标, 本轮有效养成计划)
@@ -1046,7 +1038,7 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
             and self.cur_user_config.task.cultivate_skland_uid.strip()
         )
         try:
-            # 注入前强刷；未绑定时沿用本地识别，绑定失败时暂停本轮养成。
+            # 每轮重新尝试同步，不将临时回退写入账号绑定。
             skland = await maa_api.get_cultivate_skland_progression(
                 str(self.script_info.script_id), str(self.cur_user_uid), force=True
             )
@@ -1056,11 +1048,9 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
             )
             skland = None
         if (skland_bound or manage_owned) and not (skland and skland[0]):
-            await self._set_cultivate_notice("")
-            message = (
-                "森空岛练度同步失败，本轮养成已暂停；请检查网络或重新绑定森空岛，"
-                "日常与库存保持照常执行"
-            )
+            self._cultivate_local_fallback = True
+            skland = None
+            message = "森空岛练度同步失败，本轮改用本账号的本地识别数据"
             logger.warning(f"账号 {self.cur_user_item.name} {message}")
             if message not in self._missing_task_source_warned:
                 self._missing_task_source_warned.add(message)
@@ -1073,7 +1063,6 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
                         messageKey="plugins.maa_adapter.edit.maaCultivateSklandSyncFailed",
                     ),
                 )
-            return None, True, None
 
         try:
             if manage_owned and skland:
@@ -1208,7 +1197,7 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
     async def _prepare_auto_cultivate_injection(
         self, source_queue: list[dict]
     ) -> dict | None:
-        """自动培养独立门控；关闭或森空岛同步失败时不查询目录。"""
+        """自动培养只下发本轮有练度依据的目标。"""
 
         # 附加任务只在实际下发时登记；False 表示本轮已由 MAA 确认完成。
         if self.task_dict.get(_MAA_AUTO_CULTIVATE_TASK_NAME) is False:
@@ -1504,6 +1493,7 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
         cultivate_plan = None
         auto_cultivate_task = None
         update_task = None
+        self._cultivate_local_fallback = False
         skland_bound = bool(
             self.cur_user_config.task.cultivate_skland_account.strip()
             and self.cur_user_config.task.cultivate_skland_uid.strip()
@@ -1538,8 +1528,7 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
                     _find_task_source(
                         source_queue, _MAA_DATA_UPDATE_TASK_NAME, "UserDataUpdate"
                     ),
-                    # 已绑定森空岛时直接使用其练度，省去游戏内干员识别。
-                    update_oper_box=not skland_bound,
+                    update_oper_box=not skland_bound or self._cultivate_local_fallback,
                 )
 
         # 优先按任务名称匹配，确保多个 Fight 任务各自继承原生高级配置。
@@ -1841,7 +1830,7 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
                 if update_task is not None:
                     task_queue.append(update_task)
                     self.task_dict[_MAA_DATA_UPDATE_TASK_NAME] = True
-                    if not skland_bound:
+                    if update_task["UpdateOperBox"]:
                         self._cultivate_progress_synced = False
             task_queue.append(task_set[task_type])
 

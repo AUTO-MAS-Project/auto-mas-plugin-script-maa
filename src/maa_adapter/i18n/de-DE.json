@@ -541,7 +541,7 @@
   "plugins.maa_adapter.edit.maaCultivateAutoRaiseDataUnavailable": "Das automatische Training wurde übersprungen, weil die Trainingsdaten nicht verfügbar sind. Aktualisieren Sie den Operator-Katalog und versuchen Sie es erneut. Materialien werden weiterhin gesammelt.",
   "plugins.maa_adapter.edit.maaCultivateAutoRaiseUnsupported": "Die automatische Schulung wurde übersprungen. Verwenden Sie MAA v6.19.0-beta.1 oder höher und bestätigen Sie, dass Operator Progression in MAA verfügbar ist.",
   "plugins.maa_adapter.edit.maaCultivatePreparationUnavailable": "Die Daten für die Operator-Entwicklung sind vorübergehend nicht verfügbar. Die Entwicklung pausiert für diesen Durchlauf. Lagerauffüllung und Ausdaueraufgaben laufen weiter.",
-  "plugins.maa_adapter.edit.maaCultivateSklandSyncFailed": "Skland Progression Sync fehlgeschlagen, so dass die Kultivierung für diesen Lauf unterbrochen wird. Überprüfen Sie Ihr Netzwerk oder binden Sie Skland wieder. Tägliche Aufgaben und Depot-Wartung wie gewohnt weiter.",
+  "plugins.maa_adapter.edit.maaCultivateSklandSyncFailed": "Die Synchronisierung mit Skland ist fehlgeschlagen. Für diesen Durchlauf werden die lokalen Daten dieses Kontos verwendet.",
   "plugins.maa_adapter.edit.maaCultivateTargetsDeferred": "Kultivierungsziele, bei denen die erforderlichen Progressionsdaten fehlen, werden für diesen Lauf verschoben und bleiben gespeichert. Andere gültige Ziele gehen weiter.",
   "plugins.maa_adapter.comp.configureMaa": "MAA einrichten",
   "plugins.maa_adapter.scripts.mask.maaTitle": "MAA-Konfiguration in Bearbeitung",
