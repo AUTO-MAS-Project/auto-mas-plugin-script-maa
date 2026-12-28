@@ -541,7 +541,7 @@
   "plugins.maa_adapter.edit.maaCultivateAutoRaiseDataUnavailable": "Automatisk träning hoppades över eftersom utbildningsdata inte är tillgänglig. Uppdatera operatörskatalogen och försök igen. Material jordbruket fortsätter.",
   "plugins.maa_adapter.edit.maaCultivateAutoRaiseUnsupported": "Automatisk träning hoppades över. Använd MAA v6.19.0-beta.1 eller senare och bekräfta att Operatörsprogression är tillgänglig i MAA. Material jordbruket fortsätter.",
   "plugins.maa_adapter.edit.maaCultivatePreparationUnavailable": "Odlingsdata är tillfälligt otillgänglig. Kultivering pausas för denna körning; lagerhållande och sanity uppgifter fortsätter.",
-  "plugins.maa_adapter.edit.maaCultivateSklandSyncFailed": "Skland progression sync misslyckades, så kultivering pausas för denna körning. Kontrollera ditt nätverk eller binda Skland igen. Dagliga uppgifter och depåunderhåll fortsätter som vanligt.",
+  "plugins.maa_adapter.edit.maaCultivateSklandSyncFailed": "Synkroniseringen med Skland misslyckades. Den här körningen använder kontots lokala operatörsdata.",
   "plugins.maa_adapter.edit.maaCultivateTargetsDeferred": "Utvecklingsmål som saknar nödvändiga framstegsdata skjuts upp under den här körningen och finns kvar till nästa gång. Övriga giltiga mål fortsätter. Synkronisera framstegen från Skland och försök igen.",
   "plugins.maa_adapter.comp.configureMaa": "Konfigurera MAA",
   "plugins.maa_adapter.scripts.mask.maaTitle": "MAA konfiguration pågår",
