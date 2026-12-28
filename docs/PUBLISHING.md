@@ -30,7 +30,7 @@ uvx twine check --strict dist/*
 ```
 
 1. 更新 `pyproject.toml` 的插件版本，在 `CHANGELOG.md` 按 `## [版本] - 日期` 记录改动。已发布的版本和旧标签不可复用。`1.0.0b1` 对应 SDK `5.10.0b2.dev3`，`1.0.0b2` 对应 `5.10.0b2.dev6`。
-2. 合并到 `master` 后手动运行 `publish.yml`。演练在 Windows 安装打包后的 wheel，并在 Windows 和 Linux 严格验收，核对报告的 SDK、提交和 wheel SHA-256。演练不上传或验证 PyPI 授权。
+2. 合并到 `main` 后手动运行 `publish.yml`。演练在 Windows 安装打包后的 wheel，并在 Windows 和 Linux 严格验收，核对报告的 SDK、提交和 wheel SHA-256。演练不上传或验证 PyPI 授权。
 3. 确认通过后，为已验收的提交创建与插件版本一致的 `v<版本>` 标签。工作流再次构建并验收，通过后发布至 PyPI 并创建附带 wheel 的 GitHub Release。公测版本须在 GitHub 标记为预发布。
 4. 从 PyPI 下载该版本，核对 wheel 和源码包的 SHA-256，并在匹配的宿主中验证安装。预发布包可能不会出现在默认稳定版目录。
 
