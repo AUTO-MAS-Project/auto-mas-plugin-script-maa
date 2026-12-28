@@ -16,6 +16,168 @@ from maa_runtime import runtime as runtime
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "source,legacy",
+    [
+        ("native", "pending"),
+        ("shared", "pending"),
+        ("independent", "flat"),
+        ("native", "backup"),
+        ("native", "corrupt"),
+        ("native", "corrupt-no-backup"),
+        ("native", "corrupt-both"),
+        ("native", "corrupt-backup-only"),
+        ("native", "migrated"),
+    ],
+)
+async def test_auto_proxy_keeps_injected_connection_across_two_launches(
+    runtime, monkeypatch, source, legacy
+):
+    """从 MAA 启动边界检查旧迁移入口、实际下发参数及收尾后的配置原件。"""
+    from maa_adapter.tasks import auto_proxy
+
+    runtime.user.info.mode = source
+    await runtime.user.commit()
+    runtime.script.run.run_times_limit = 1
+    await runtime.script.commit()
+    live = runtime.install / "config"
+    folder = Path(runtime.user.info.config_path)
+    folder.mkdir(exist_ok=True, parents=True)
+    if folder != live:
+        (folder / "gui.new.json").write_bytes(runtime.original["gui.new.json"])
+    old = {
+        "Performance.UseGpu": "False",
+        "Connect.AdbPath": "obsolete-adb.exe",
+        "Connect.Address": "emulator-5554",
+        "Start.RunDirectly": "False",
+    }
+    pending = {"Current": "Other", "Configurations": {"Default": {}, "Other": old}}
+    if legacy in {"corrupt-both", "corrupt-backup-only"}:
+        (folder / "gui.json.bak").write_bytes(b'{"Configurations":')
+    elif legacy != "corrupt-no-backup":
+        (folder / "gui.json.bak").write_text(json.dumps(pending), encoding="utf-8")
+    if legacy in {"backup", "corrupt-backup-only"}:
+        (folder / "gui.json").unlink()
+    elif legacy in {"corrupt", "corrupt-no-backup", "corrupt-both"}:
+        (folder / "gui.json").write_bytes(b'{"Current":')
+    else:
+        document = old if legacy == "flat" else pending
+        if legacy == "migrated":
+            document = {**pending, "Current": "Default"}
+        (folder / "gui.json").write_text(json.dumps(document), encoding="utf-8-sig")
+
+    def originals(path):
+        return {p.name: p.read_bytes() for p in path.glob("gui*") if p.is_file()}
+
+    before, archive = originals(live), originals(folder)
+    seen = []
+
+    class Process(runtime.process):
+        async def open_process(self, executable, *args, **kwargs):
+            await super().open_process(executable, *args, **kwargs)
+            seen.append(originals(live))
+
+        async def is_running(self):
+            return True
+
+    class Monitor:
+        def __init__(self, interval, fmt, callback, **kwargs):
+            self.callback = callback
+
+        async def start_monitor_file(self, *args, **kwargs):
+            await self.callback(["任务已全部完成！"], datetime.now().astimezone())
+
+        async def stop(self):
+            pass
+
+    monkeypatch.setattr(auto_proxy, "ProcessManager", Process)
+    monkeypatch.setattr(auto_proxy, "LogMonitor", Monitor)
+    for attempt in (1, 2):
+        execution = await dispatch(runtime, TaskMode.AUTO_PROXY)
+        await asyncio.wait_for(execution.accomplish.wait(), timeout=10)
+        assert execution.task_info.info.status == "success", execution.error
+        assert len(seen) == attempt
+        launched = seen[-1]
+        gui = json.loads(launched["gui.new.json"])["Configurations"]["Default"]["Gui"]
+        assert gui["ConnectSettings"]["Address"] == "127.0.0.1:5555"
+        assert Path(gui["ConnectSettings"]["AdbPath"]) == runtime.install / "adb.exe"
+        assert gui["StartUpSettings"]["RunDirectly"] is True
+        assert gui["StartUpSettings"]["StartEmulator"] is False
+        if legacy in {
+            "migrated",
+            "corrupt-no-backup",
+            "corrupt-both",
+            "corrupt-backup-only",
+        }:
+            for name in ("gui.json", "gui.json.bak"):
+                assert launched.get(name) == archive.get(name)
+        else:
+            assert {"gui.json", "gui.json.bak"}.isdisjoint(launched)
+        assert originals(live) == before
+        assert originals(folder) == archive
+        assert not list(live.glob(".mas-legacy-*"))
+
+
+def test_legacy_migration_propagates_read_error(tmp_path, monkeypatch):
+    from auto_mas_core.host.utils import io
+
+    from maa_adapter.native.runtime_config import isolate_pending_maa_migration
+
+    (tmp_path / "gui.json").write_bytes(b"{}")
+    (tmp_path / "gui.json.bak").write_bytes(b"{}")
+
+    def denied(path, **kwargs):
+        raise PermissionError(path)
+
+    monkeypatch.setattr(io, "read_dict_file", denied)
+    with pytest.raises(PermissionError):
+        isolate_pending_maa_migration(tmp_path, tmp_path / "Temp", script_id="test")
+
+
+@pytest.mark.parametrize("snapshot", ["absent", "changed"])
+def test_legacy_migration_requires_recoverable_original(tmp_path, snapshot):
+    from auto_mas_core.host.utils import io
+
+    from maa_adapter.native.runtime_config import isolate_pending_maa_migration
+
+    live, saved = tmp_path / "config", tmp_path / "Temp"
+    live.mkdir()
+    original = b'{"Performance.UseGpu":false}'
+    (live / "gui.json").write_bytes(original)
+    if snapshot == "changed":
+        io.commit_native_config_snapshot(saved, live, script_id="test")
+        (saved / "gui.json").write_bytes(b"{}")
+    with pytest.raises(RuntimeError, match="快照"):
+        isolate_pending_maa_migration(live, saved, script_id="test")
+    assert (live / "gui.json").read_bytes() == original
+
+
+@pytest.mark.asyncio
+async def test_cancel_while_maa_starts_restores_legacy_files(runtime, monkeypatch):
+    live = runtime.install / "config"
+    old = live / "gui.json"
+    backup = live / "gui.json.bak"
+    old.write_bytes(b'{"Performance.UseGpu":"True"}')
+    backup.write_bytes(b'{"Performance.UseGpu":"False"}')
+    before = {p.name: p.read_bytes() for p in live.iterdir()}
+
+    async def pending_launch(self, *args, **kwargs):
+        runtime.started.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(runtime.process, "open_process", pending_launch)
+    execution = await dispatch(runtime, TaskMode.AUTO_PROXY)
+    try:
+        await asyncio.wait_for(runtime.started.wait(), 10)
+        assert not old.exists() and not backup.exists()
+    finally:
+        await execution.stop()
+    await asyncio.wait_for(execution.accomplish.wait(), 10)
+    assert execution.task_info.info.status == "cancelled"
+    assert {p.name: p.read_bytes() for p in live.iterdir()} == before
+
+
+@pytest.mark.asyncio
 async def test_account_configuration_directory_follows_maa_source(runtime):
     user, script = runtime.user, runtime.script
     assert Path(user.info.config_path) == runtime.install / "config"

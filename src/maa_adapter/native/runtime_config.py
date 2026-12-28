@@ -15,6 +15,7 @@
 #   Contact: DLmaster_361@163.com
 
 
+import tempfile
 from copy import deepcopy
 from pathlib import Path
 
@@ -131,6 +132,57 @@ def _without_maa_update_changes(current: dict, baseline: dict, name: str) -> dic
                 else:
                     current_node.pop(key, None)
     return current
+
+
+def isolate_pending_maa_migration(
+    config_dir: Path, snapshot_dir: Path, *, script_id: str
+) -> None:
+    """仅在自动代理的临时目录中隔离会覆盖本轮连接设置的旧版迁移输入。"""
+    legacy = config_dir / "gui.json"
+    backup = config_dir / "gui.json.bak"
+    # ConfigurationHelper.Load 在主文件无法载入时会从 .bak 恢复它。
+    # 有效主文件已完成迁移时，即使备份仍带标记，也不要干预正常启动。
+    for source in (legacy, backup):
+        if not source.exists():
+            continue
+        try:
+            data = _utils_io.read_dict_file(source, format=".json")
+        except _utils_io.ConfigCorruptedError:
+            logger.warning(f"无法解析 MAA 旧配置 {source.name}，跳过该迁移来源")
+            continue
+        break
+    else:
+        # MAA 无法解析任何旧配置时不会触发迁移。保留原件，继续用新版配置启动。
+        return
+
+    # MAA v6.23.3 ConfigConverter.ConvertConfig 以当前方案是否含该键为准，
+    # 即使值为 False 也会重新迁移全部连接和启动设置。字段转换仍交给 MAA。
+    active = data
+    if "Configurations" in data:
+        profiles = data["Configurations"]
+        current = data.get("Current") or "Default"
+        if not isinstance(profiles, dict) or not isinstance(current, str):
+            raise _utils_io.ConfigCorruptedError(source)
+        active = profiles.get(current)
+    if not isinstance(active, dict) or "Performance.UseGpu" not in active:
+        return
+
+    snapshot = _utils_io.read_native_config_snapshot(
+        snapshot_dir, expected_script_id=script_id
+    )
+    if (
+        snapshot is None
+        or not snapshot.original_exists
+        or _utils_io.dir_fingerprint(snapshot_dir) != snapshot.baseline
+    ):
+        raise RuntimeError("缺少可恢复的 MAA 原生配置快照，无法隔离旧版配置")
+
+    # 来源存档和任务前的原生快照保持原样。收尾换回整份原生目录时一并撤销隔离。
+    holding = Path(tempfile.mkdtemp(prefix=".mas-legacy-", dir=config_dir))
+    for path in (backup, legacy):
+        if path.is_file():
+            path.rename(holding / path.name)
+    logger.info("本次 MAA 托管已临时隔离待迁移的旧配置，避免覆盖连接和启动设置")
 
 
 def read_maa_config_with_fallback(maa_set_path: Path) -> dict:

@@ -171,6 +171,7 @@ from maa_adapter.native.runtime_config import (
     _merge_maa_config_file,
     _repair_maa_task_queue,
     _without_maa_update_changes,
+    isolate_pending_maa_migration,
     read_maa_config_with_fallback,
 )
 from maa_adapter.native.task_templates import (
@@ -1357,6 +1358,7 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
         # 原生来源的事实源是 MAA 安装目录里现有的原生配置。
         # 来源目录可能不存在（新建托管/用户首次运行，或用户删掉专项重建）：
         # 此时保持安装目录现有的 MAA 配置不动，它天然是可运行的默认配置。
+        snapshot_dir = Path.cwd() / f"data/{self.script_info.script_id}/Temp"
         if self.config_base == CONFIG_BASE_SHARED:
             self._copy_source_config(
                 Path.cwd() / f"data/{self.script_info.script_id}/Default/ConfigFile"
@@ -1368,10 +1370,9 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
             )
         elif self.native_base:
             # 原生来源从本轮原生快照开始，不能继承上一账号或上一阶段的覆写常规配置。
-            source = Path.cwd() / f"data/{self.script_info.script_id}/Temp"
-            if source.is_dir():
+            if snapshot_dir.is_dir():
                 shutil.copytree(
-                    source,
+                    snapshot_dir,
                     self.maa_set_path,
                     dirs_exist_ok=True,
                     ignore=shutil.ignore_patterns(MAA_STAMINA_LEGACY_FILENAME),
@@ -1405,6 +1406,9 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
         if self.cur_user_config.info.if_quick_config:
             self._apply_depot_context(gui_new_set)
 
+        isolate_pending_maa_migration(
+            self.maa_set_path, snapshot_dir, script_id=self.script_info.script_id
+        )
         self._configure_maa_runtime(
             gui_new_set=gui_new_set,
             emulator_info=emulator_info,
@@ -1417,7 +1421,7 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
         _utils_io.write_file(self.maa_set_path / "gui.new.json", gui_new_set)
         self._snapshot_maa_config()
         _utils_io.mark_native_config_injected(
-            Path.cwd() / f"data/{self.script_info.script_id}/Temp",
+            snapshot_dir,
             self.maa_set_path,
             script_id=self.script_info.script_id,
         )
