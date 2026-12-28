@@ -11,6 +11,7 @@ from auto_mas_core.host.models_schema import HistoryAttachmentInput, HistoryWrit
 from auto_mas_core.host.utils import get_logger
 
 from maa_adapter.constants import MAA_TASKS
+from maa_adapter.native.task_templates import MAA_GREEN_TICKET_STORE_TASK
 
 logger = get_logger("MAA 运行配置")
 
@@ -42,7 +43,17 @@ def _task_options(task: dict) -> dict:
         "UseAutoSeries",
     )
     kind = task.get("TaskType")
-    result["TaskType"] = kind if kind in MAA_TASKS else "***"
+    # 诊断可识别插件注入的固定任务，不扩大托管范围，也不记录用户自定义名称。
+    if kind in MAA_TASKS or kind in ("OperProgress", "UserDataUpdate"):
+        result["TaskType"] = kind
+    elif (
+        kind == "Custom"
+        and task.get("CustomTaskName") == MAA_GREEN_TICKET_STORE_TASK["CustomTaskName"]
+    ):
+        result["TaskType"] = "Custom"
+        result["CustomTaskName"] = MAA_GREEN_TICKET_STORE_TASK["CustomTaskName"]
+    else:
+        result["TaskType"] = "***"
     if kind == "Fight" and isinstance(task.get("StagePlan"), list):
         # 自定义关卡和外部文件名不属于诊断信息。
         result["StagePlan"] = [

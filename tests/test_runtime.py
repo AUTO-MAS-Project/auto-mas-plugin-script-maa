@@ -15,6 +15,7 @@ from maa_runtime import dispatch
 from maa_runtime import runtime as runtime
 
 from maa_adapter.native.diagnostics import failure_config, runtime_config_snapshot
+from maa_adapter.native.task_templates import MAA_GREEN_TICKET_STORE_TASK
 
 
 def test_run_snapshot_excludes_accounts_credentials_and_unrelated_profiles():
@@ -52,6 +53,31 @@ def test_run_snapshot_excludes_accounts_credentials_and_unrelated_profiles():
         "TimesLimit": 3,
         "StagePlan": ["1-7", "CE-6", "***"],
     }
+
+
+def test_snapshot_identifies_builtin_tasks_without_exposing_custom_names():
+    active = {
+        "Gui": {},
+        "TaskQueue": [
+            {"TaskType": "OperProgress", "Name": "secret operator"},
+            {"TaskType": "UserDataUpdate"},
+            MAA_GREEN_TICKET_STORE_TASK,
+            {**MAA_GREEN_TICKET_STORE_TASK, "CustomTaskName": "secret/path.json"},
+            {"TaskType": "secret task"},
+        ],
+    }
+    snapshot = runtime_config_snapshot({"Configurations": {"Default": active}})
+    assert b"secret" not in snapshot
+    tasks = json.loads(snapshot)["Configurations"]["Default"]["TaskQueue"]
+    assert [task["TaskType"] for task in tasks] == [
+        "OperProgress",
+        "UserDataUpdate",
+        "Custom",
+        "***",
+        "***",
+    ]
+    assert tasks[2]["CustomTaskName"] == "GreenTicket@Store@Begin"
+    assert "CustomTaskName" not in tasks[3]
 
 
 def test_diagnostic_io_failure_still_allows_history(monkeypatch):
