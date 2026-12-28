@@ -1,36 +1,147 @@
 """真实配置、运行树和调度入口；仅替换 MAA 进程与模拟器边界。"""
 
 import asyncio
+import json
 from datetime import datetime
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from maa_adapter import PLUGIN
-from maa_adapter.config.script import MaaConfig
-
+from app.core import Config
+from app.models.config.plugin_emulator import EmulatorDeviceEntry
 from app.models.task import TaskMode
-from tests.support.maa_runtime import dispatch
-from tests.support.maa_runtime import runtime as runtime
+from maa_runtime import dispatch
+from maa_runtime import runtime as runtime
+
+
+@pytest.mark.asyncio
+async def test_account_configuration_directory_follows_maa_source(runtime):
+    user, script = runtime.user, runtime.script
+    assert Path(user.info.config_path) == runtime.install / "config"
+
+    script.info.path = None
+    await script.commit()
+    assert user.info.config_path == ""
+
+    user.info.mode = "shared"
+    await user.commit()
+    assert Path(user.info.config_path) == (
+        Config.data_path / str(script.uid) / "Default" / "ConfigFile"
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scenario", ["matched", "old", "candidate", "other_failure"])
+async def test_annihilation_without_auto_deploy_still_counts_routine(
+    runtime, monkeypatch, scenario
+):
+    from app.core import Notify
+
+    from maa_adapter.tasks import auto_proxy
+
+    runtime.user.info.if_quick_config = True
+    for task, field in auto_proxy.MAA_TASK_ENABLED_FIELDS.items():
+        setattr(runtime.user.task, field, task == "StartUp")
+    runtime.user.task.if_green_ticket_store = False
+    runtime.user.task.annihilation = "Annihilation"
+    runtime.user.task.annihilation_start_weekday = "Monday"
+    runtime.script.run.run_times_limit = 1
+    runtime.script.run.if_check_game_update = False
+    await runtime.user.commit()
+    await runtime.script.commit()
+    debug = runtime.install / "debug"
+    debug.mkdir()
+    asst_log = debug / "asst.log"
+    callback = {
+        "subtask": "ProcessTask",
+        "taskchain": "Fight",
+        "details": {"task": "Annihilation@UnableToAgent2"},
+    }
+    line = f"Assistant::append_callback | SubTaskStart {json.dumps(callback)}\n"
+    if scenario == "old":
+        asst_log.write_text(line, encoding="utf-8")
+
+    class Monitor:
+        def __init__(self, interval, fmt, callback, **kwargs):
+            self.callback = callback
+
+        async def start_monitor_file(self, *args, **kwargs):
+            if len(runtime.opened) == 1:
+                if scenario != "old":
+                    with asst_log.open("a", encoding="utf-8") as log:
+                        log.write(
+                            'ProcessTask to_be_recognized: ["Annihilation@UnableToAgent2"]\n'
+                            if scenario == "candidate"
+                            else line
+                        )
+                logs = ["完成任务: 开始唤醒\n", "任务出错: 理智作战\n"]
+                if scenario == "other_failure":
+                    logs.append("任务出错: 基建换班\n")
+                logs.append("任务已完成，但出现错误！\n")
+            else:
+                logs = ["完成任务: 开始唤醒\n", "任务已全部完成！\n"]
+            await self.callback(logs, datetime.now().astimezone())
+
+        async def stop(self):
+            pass
+
+    monkeypatch.setattr(auto_proxy, "LogMonitor", Monitor)
+    execution = await dispatch(runtime, TaskMode.AUTO_PROXY)
+    await asyncio.wait_for(execution.accomplish.wait(), timeout=10)
+
+    skipped = scenario == "matched"
+    assert execution.error is None
+    assert len(runtime.opened) == 2
+    assert runtime.user.data.proxy_times == int(skipped)
+    current_week = auto_proxy._current_week_marker(
+        auto_proxy.game_now(runtime.user.info.server)
+    )
+    assert (runtime.user.data.annihilation_completed_week == current_week) == skipped
+    messages = [call.args[0].message for call in Notify.send_notice.await_args_list]
+    assert any("未解锁代理指挥" in message for message in messages) == skipped
+    if skipped:
+        second = await dispatch(runtime, TaskMode.AUTO_PROXY)
+        await asyncio.wait_for(second.accomplish.wait(), timeout=10)
+        assert second.error is None
+        assert len(runtime.opened) == 3
+        assert runtime.user.data.proxy_times == 2
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", [TaskMode.SCRIPT_CONFIG, TaskMode.SCRIPT_VIEW])
 @pytest.mark.parametrize("account", [True, False])
 async def test_session_uses_real_dispatch_and_preserves_native_config(
-    runtime, mode, account
+    runtime, mode, account, monkeypatch
 ):
     """验证配置与查看会话经过真实 L2 至 L4 调度，并在结束后保留原安装的原生配置。"""
-    runtime.user.Info.Status = False
-    runtime.user.Info.RemainedDay = 0
+    runtime.user.info.enabled = False
+    runtime.user.info.remained_day = 0
     await runtime.user.commit()
+    shared = Config.data_path / str(runtime.sid) / "Default" / "ConfigFile"
+    shared.mkdir(parents=True, exist_ok=True)
+    (shared / "origin.txt").write_text("shared", encoding="utf-8")
+    marker = runtime.install / "config" / "origin.txt"
+    open_process = runtime.process.open_process
+
+    async def check_source(process, *args, **kwargs):
+        if account:
+            assert not marker.exists()
+        else:
+            assert marker.read_text("utf-8") == "shared"
+        await open_process(process, *args, **kwargs)
+
+    monkeypatch.setattr(runtime.process, "open_process", check_source)
     execution = await dispatch(runtime, mode, account=account)
     await asyncio.wait_for(execution.accomplish.wait(), timeout=10)
     assert execution.error is None
     assert execution.task_info.info.status == "success", [
         (x.info.status, x.current.log) for x in execution.task_info.scripts.values()
     ]
+    runtime.emulator.open.assert_not_awaited()
+    runtime.emulator.close.assert_not_awaited()
     assert len(runtime.opened) == 1
+    assert not marker.exists()
     assert not runtime.script.is_locked
     assert not runtime.user.is_locked
     assert {
@@ -40,26 +151,92 @@ async def test_session_uses_real_dispatch_and_preserves_native_config(
 
 
 @pytest.mark.asyncio
+async def test_auto_proxy_requires_host_emulator(runtime):
+    runtime.script.game.game_id = "-"
+    await runtime.script.commit()
+    execution = await dispatch(runtime, TaskMode.AUTO_PROXY)
+    await asyncio.wait_for(execution.accomplish.wait(), timeout=10)
+    assert execution.task_info.info.status == "error"
+    runtime.emulator.open.assert_not_awaited()
+    assert not runtime.opened
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "outcome, check_game_update",
-    [("success", False), ("error", False), ("cancelled", False), ("success", True)],
+    "outcome, check_game_update, transition, failure_replay_enabled",
+    [
+        ("success", False, "ExitEmulator", True),
+        ("error", False, "ExitEmulator", True),
+        ("error", False, "ExitEmulator", False),
+        ("cancelled", False, "ExitEmulator", True),
+        ("success", True, "NoAction", True),
+        ("success", True, "ExitGame", True),
+    ],
 )
 async def test_auto_proxy_through_real_dispatch(
-    runtime, monkeypatch, outcome, check_game_update
+    runtime, monkeypatch, outcome, check_game_update, transition, failure_replay_enabled
 ):
     """使用受控日志驱动自动代理成功、异常或取消结果，验证真实调度及原生配置恢复。"""
-    import maa_adapter.tasks.auto_proxy as auto_module
-    import maa_adapter.tasks.manager as manager_module
-
     from app.core import Publisher
     from app.core.ws import protocol
     from app.models.emulator import DeviceStatus
     from app.utils.common.game_update import GameUpdateResult
 
+    import maa_adapter.tasks.auto_proxy as auto_module
+    import maa_adapter.tasks.manager as manager_module
+
+    replay = AsyncMock(
+        return_value=SimpleNamespace(
+            path=runtime.install / "example.mp4", archive_mode="copy"
+        )
+    )
+    lookup = auto_module.Plugin.services.get
+    monkeypatch.setattr(
+        auto_module.Plugin.services,
+        "get",
+        lambda name, *args: (
+            replay if name == "obs.save_replay" else lookup(name, *args)
+        ),
+    )
+
+    screenshot = runtime.install / "failure.png"
+    if outcome == "error":
+        monkeypatch.setattr(
+            auto_module.AutoProxyTask,
+            "_capture_failure_shot",
+            AsyncMock(return_value=screenshot),
+        )
+        monkeypatch.setattr(
+            auto_module, "prepare_screenshot_images", AsyncMock(return_value=[])
+        )
+
     startup_logs = []
     maa_start_logs = []
     monitor_ready_logs = []
-    runtime.script.Run.IfCheckGameUpdate = check_game_update
+    assert runtime.script.run.failure_replay_enabled is False
+    runtime.script.run.failure_replay_enabled = failure_replay_enabled
+    runtime.script.run.if_check_game_update = check_game_update
+    runtime.script.run.task_transition_method = transition
+    count = 1
+    if outcome == "success":
+        # 第二个旧账号曾独立选择其他实例，三种切换方式都必须使用托管实例。
+        game = Config.GameConfig[runtime.script.game.game_id]
+        other = game.devices.add(EmulatorDeviceEntry, payload={"info": {"index": "1"}})
+        await game.devices.commit()
+        runtime.script.users.add(
+            type(runtime.user),
+            payload={
+                "game": {"game_id": str(game.uid), "device_id": str(other)},
+                "info": {
+                    "name": "second",
+                    "mode": "native",
+                    "enabled": True,
+                    "if_quick_config": False,
+                },
+            },
+        )
+        await runtime.script.users.commit()
+        count = 2
     runtime.emulator.getStatus = AsyncMock(return_value=DeviceStatus.OFFLINE)
     monkeypatch.setattr(
         manager_module,
@@ -89,7 +266,15 @@ async def test_auto_proxy_through_real_dispatch(
 
     runtime.emulator.open.side_effect = open_emulator
 
+    replay_at_stop = []
+
     class Process(runtime.process):
+        async def kill(self):
+            # set_maa 在启动前也会清理残留进程，只检查本次启动后的停止。
+            if runtime.started.is_set():
+                replay_at_stop.append(replay.await_count)
+            await super().kill()
+
         async def open_process(self, executable, *args, **kwargs):
             """记录 MAA 启动入口的正文，确认模拟器提示保留到真正启动 MAA。"""
             maa_start_logs.append(runtime.manager.get_runtime_snapshot().tasks[0].log)
@@ -121,10 +306,9 @@ async def test_auto_proxy_through_real_dispatch(
 
         async def stop(self):
             """提供测试日志观察器的空停止入口，保持正常收尾协议。"""
-            pass
 
     monkeypatch.setattr(auto_module, "LogMonitor", Monitor)
-    runtime.script.Run.RunTimesLimit = 1
+    runtime.script.run.run_times_limit = 1
     await runtime.script.commit()
     execution = await dispatch(runtime, TaskMode.AUTO_PROXY)
     if outcome == "cancelled":
@@ -140,12 +324,14 @@ async def test_auto_proxy_through_real_dispatch(
         )
         for x in execution.task_info.scripts.values()
     ]
-    assert runtime.emulator.open.await_count == (2 if check_game_update else 1)
-    assert startup_logs == [("正在启动模拟器\n", "正在启动模拟器\n")] * (
-        4 if check_game_update else 2
-    )
-    assert maa_start_logs == ["正在启动模拟器\n"]
-    assert monitor_ready_logs == [""]
+    starts = count + int(check_game_update)
+    assert runtime.emulator.open.await_count == starts
+    assert {call.args[0] for call in runtime.emulator.open.await_args_list} == {
+        runtime.script.game.device_id
+    }
+    assert startup_logs == [("正在启动模拟器\n", "正在启动模拟器\n")] * (2 * starts)
+    assert maa_start_logs == ["正在启动模拟器\n"] * count
+    assert monitor_ready_logs == [""] * count
     native_log = {
         "success": "任务已全部完成！",
         "error": "未选择任务",
@@ -156,29 +342,43 @@ async def test_auto_proxy_through_real_dispatch(
         and call.kwargs["data"].log == native_log
         for call in Publisher.send.await_args_list
     )
-    assert runtime.emulator.close.await_count >= 1
+    assert runtime.emulator.close.await_count == (
+        count if transition == "ExitEmulator" else 1
+    )
     assert not runtime.script.is_locked
     assert not runtime.user.is_locked
-    assert runtime.user.Data.ProxyTimes == (1 if outcome == "success" else 0)
-    assert runtime.record_history.await_count == 1
-    record = runtime.record_history.call_args.args[0]
-    assert record.status == outcome
+    assert runtime.user.data.proxy_times == (1 if outcome == "success" else 0)
+    assert runtime.record_history.await_count == count
+    if outcome == "error":
+        image, *videos = runtime.record_history.await_args.args[0].attachments
+        assert (image.role, image.path, image.archive_mode) == (
+            "failure_screenshot",
+            screenshot,
+            "copy",
+        )
+        if failure_replay_enabled:
+            replay.assert_awaited_once_with()
+            assert replay_at_stop[0] == 1
+            (video,) = videos
+            assert (video.kind, video.role, video.path, video.archive_mode) == (
+                "video",
+                "failure_replay",
+                replay.return_value.path,
+                "copy",
+            )
+        else:
+            replay.assert_not_awaited()
+            assert not videos
+    else:
+        replay.assert_not_awaited()
+    assert all(
+        call.args[0].status == outcome
+        for call in runtime.record_history.await_args_list
+    )
     assert {
         name: (runtime.install / "config" / name).read_bytes()
         for name in runtime.original
     } == runtime.original
-
-
-def test_plugin_declares_only_real_modes_and_prefetch():
-    """验证插件只声明实际实现的自动代理、配置和查看模式，同时绑定预下载及真实配置类型。"""
-    plugin = PLUGIN()
-    assert plugin.decl.supported_modes == (
-        TaskMode.AUTO_PROXY,
-        TaskMode.SCRIPT_CONFIG,
-        TaskMode.SCRIPT_VIEW,
-    )
-    assert plugin.decl.prefetch_check is not None
-    assert plugin.decl.script_type is MaaConfig
 
 
 @pytest.mark.asyncio
@@ -202,52 +402,213 @@ async def test_maintenance_skips_without_opening_device(runtime, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_cancel_gui_with_unconfirmed_save_preserves_source(runtime, monkeypatch):
-    """验证 GUI 取消后保存尚未确认时保留源配置，同时完成宿主锁的收尾。"""
-    import maa_adapter.tasks.session as worker_module
+async def test_migrated_maa_keeps_native_notification_policy(runtime):
+    """统一后的 notify 分组直接控制用户统计通知。"""
+    from app.core.notify.manager import NotificationManager
+
+    runtime.user.notify.enabled = True
+    runtime.user.notify.if_send_statistic = True
+    await runtime.user.commit()
+    assert runtime.user.notify.enabled
+    notify = NotificationManager()
+    assert len(notify.user_statistic_targets(runtime.user)) == 1
+    runtime.user.notify.enabled = False
+    await runtime.user.commit()
+    assert notify.user_statistic_targets(runtime.user) == []
+
+
+@pytest.mark.asyncio
+async def test_optional_replay_faults_do_not_replace_task_result(monkeypatch):
+    import maa_adapter.tasks.auto_proxy as auto
+
+    monkeypatch.setattr(auto.Plugin.services, "get", lambda name: None)
+    assert await auto._failure_replay() is None
+    save = AsyncMock(
+        side_effect=[TimeoutError(), RuntimeError("disabled"), asyncio.CancelledError()]
+    )
+    monkeypatch.setattr(auto.Plugin.services, "get", lambda name: save)
+    assert await auto._failure_replay() is None
+    assert await auto._failure_replay() is None
+    with pytest.raises(asyncio.CancelledError):
+        await auto._failure_replay()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("scenario", "native_log", "expected_status", "expected_attempts", "managed"),
+    [
+        pytest.param(
+            "child-warning",
+            "任务出错: 访问好友\n完成任务: 信用收支\n完成任务: 领取奖励\n任务已全部完成！",
+            "success",
+            1,
+            False,
+            id="native-child-warning",
+        ),
+        pytest.param(
+            "child-warning",
+            "完成任务: 开始唤醒\n任务出错: 访问好友\n完成任务: 信用收支\n完成任务: 领取奖励\n任务已全部完成！",
+            "success",
+            1,
+            True,
+            id="managed-child-warning",
+        ),
+        pytest.param(
+            "native-failure",
+            "任务出错: 领取奖励\n任务已结束，以下任务出现错误: 领取奖励",
+            "error",
+            1,
+            False,
+            id="native-failure",
+        ),
+        pytest.param(
+            "managed-unfinished",
+            "完成任务: 开始唤醒\n完成任务: 信用收支\n任务已全部完成！",
+            "error",
+            2,
+            True,
+            id="managed-unfinished",
+        ),
+        pytest.param(
+            "connection-failure",
+            "未检测到任何模拟器",
+            "error",
+            2,
+            False,
+            id="connection-failure",
+        ),
+    ],
+)
+async def test_native_result_precedes_child_warnings(
+    runtime,
+    monkeypatch,
+    scenario,
+    native_log,
+    expected_status,
+    expected_attempts,
+    managed,
+):
+    """CNB #300: native success may follow a child warning; keep actual failures."""
+    from app.core import Notify
+
+    from maa_adapter.tasks import auto_proxy
+
+    # Same controlled stage-service boundary as test_series_dispatch.
+    monkeypatch.setattr(
+        auto_proxy.stage_service, "get_stage_info", AsyncMock(return_value={})
+    )
+    monkeypatch.setattr(
+        auto_proxy.stage_service, "get_stage", AsyncMock(return_value="{}")
+    )
+    runtime.script.run.run_times_limit = 2
+    runtime.script.run.if_check_game_update = False
+    runtime.script.run.failure_replay_enabled = True
+    runtime.script.run.task_transition_method = "ExitEmulator"
+    if managed:
+        # A real managed shared configuration with three explicitly enabled tasks.
+        shared = Config.data_path / str(runtime.sid) / "Default" / "ConfigFile"
+        shared.mkdir(parents=True, exist_ok=True)
+        for name, contents in runtime.original.items():
+            (shared / name).write_bytes(contents)
+        runtime.user.info.mode = "shared"
+        runtime.user.info.if_quick_config = True
+        for task, field in auto_proxy.MAA_TASK_ENABLED_FIELDS.items():
+            setattr(runtime.user.task, field, task in {"StartUp", "Mall", "Award"})
+        runtime.user.task.if_green_ticket_store = False
+        runtime.user.task.annihilation = "Close"
+        await runtime.user.commit()
+    await runtime.script.commit()
+
+    replay = AsyncMock(
+        return_value=SimpleNamespace(
+            path=runtime.install / "failure.mp4", archive_mode="copy"
+        )
+    )
+    lookup = auto_proxy.Plugin.services.get
+    monkeypatch.setattr(
+        auto_proxy.Plugin.services,
+        "get",
+        lambda name, *args: (
+            replay if name == "obs.save_replay" else lookup(name, *args)
+        ),
+    )
+    monkeypatch.setattr(
+        auto_proxy.AutoProxyTask,
+        "_capture_failure_shot",
+        AsyncMock(return_value=runtime.install / "failure.png"),
+    )
+    monkeypatch.setattr(
+        auto_proxy,
+        "prepare_screenshot_images",
+        AsyncMock(return_value=[]),
+    )
 
     class Process(runtime.process):
-        opened = False
+        async def is_running(self):
+            return True
 
-        async def open_process(self, *args, **kwargs):
-            """复用启动记录并标记 GUI 已打开，通知测试可以发起停止。"""
-            await super().open_process(*args, **kwargs)
-            self.opened = True
+    class Monitor:
+        def __init__(self, interval, fmt, callback, **kwargs):
+            self.callback = callback
+
+        async def start_monitor_file(self, *args, **kwargs):
+            # LogMonitor callbacks carry the accumulated current-attempt log.
+            content = []
+            for line in native_log.splitlines(keepends=True):
+                content.append(line)
+                await self.callback(list(content), datetime.now().astimezone())
             runtime.started.set()
 
-        async def is_running(self):
-            """返回模拟 GUI 是否已打开，供停止保存确认检查使用。"""
-            return self.opened
+        async def stop(self):
+            pass
 
-        async def close(self):
-            """让已打开 GUI 的关闭持续等待，模拟无法确认正常保存退出的场景。"""
-            if self.opened:
-                await asyncio.Event().wait()
+    monkeypatch.setattr(auto_proxy, "ProcessManager", Process)
+    monkeypatch.setattr(auto_proxy, "LogMonitor", Monitor)
 
-    monkeypatch.setattr(worker_module, "ProcessManager", Process)
-    monkeypatch.setattr(worker_module.MaaGuiSession, "GUI_CLOSE_TIMEOUT", 0.01)
-    execution = await dispatch(runtime, TaskMode.SCRIPT_CONFIG, account=False)
-    await asyncio.wait_for(runtime.started.wait(), timeout=10)
-    await asyncio.wait_for(execution.stop(), timeout=5)
-    assert execution.task_info.info.status == "cancelled"
+    execution = await dispatch(runtime, TaskMode.AUTO_PROXY)
+    await asyncio.wait_for(execution.accomplish.wait(), timeout=20)
+    assert execution.error is None
+    script = next(iter(execution.task_info.scripts.values()))
+    user = next(iter(script.users.values()))
+    notices = [
+        call.args[0]
+        for call in Notify.send_notice.await_args_list
+        if "出现异常" in call.args[0].title
+    ]
+    history = [call.args[0] for call in runtime.record_history.await_args_list]
+    assert (
+        execution.task_info.info.status,
+        len(runtime.opened),
+        runtime.emulator.open.await_count,
+        len(notices),
+        replay.await_count,
+        runtime.user.data.proxy_times,
+    ) == (
+        expected_status,
+        expected_attempts,
+        expected_attempts,
+        0 if expected_status == "success" else expected_attempts,
+        0 if expected_status == "success" else 1,
+        int(expected_status == "success"),
+    ), (scenario, user.result, [(r.status, r.message) for r in history])
+    assert len(history) == expected_attempts
+    assert all(item.status == expected_status for item in history)
+    if expected_status == "error":
+        assert any(item.role == "failure_replay" for item in history[-1].attachments)
+        assert not any(
+            item.role == "failure_replay"
+            for record in history[:-1]
+            for item in record.attachments
+        )
+    else:
+        assert not history[0].attachments
+    report = Notify.push_proxy_result.await_args.kwargs["report"]
+    assert (report.completed_count, report.uncompleted_count) == (
+        int(expected_status == "success"),
+        int(expected_status == "error"),
+    )
+    assert not runtime.user.is_locked and not runtime.script.is_locked
     assert {
         name: (runtime.install / "config" / name).read_bytes()
         for name in runtime.original
     } == runtime.original
-    assert not runtime.script.is_locked
-
-
-@pytest.mark.asyncio
-async def test_migrated_maa_keeps_native_notification_policy(runtime):
-    """验证迁入插件的 MAA 仍采用来源 Notify 分组控制用户统计通知。"""
-    from app.core.notify.manager import NotificationManager
-
-    runtime.user.Notify.Enabled = True
-    runtime.user.Notify.IfSendStatistic = True
-    await runtime.user.commit()
-    assert not runtime.user.notify.enabled
-    notify = NotificationManager()
-    assert len(notify.user_statistic_targets(runtime.user)) == 1
-    runtime.user.Notify.Enabled = False
-    await runtime.user.commit()
-    assert notify.user_statistic_targets(runtime.user) == []

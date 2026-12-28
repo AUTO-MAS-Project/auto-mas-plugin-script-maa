@@ -12,8 +12,8 @@ async def check_prefetch(config) -> list:
     from maa_adapter.updates.resources.service import check_resource_download
     from maa_adapter.updates.software.service import check_software_download
 
-    root = config.Info.Path
-    if not config.Update.TakeoverEnabled or root is None:
+    root = config.info.path
+    if not config.updates.takeover_enabled or root is None:
         return []
     github = use_maa_github_update(config, config_dirs=[root / "config"])
     enabled, cdk = resolve_takeover_credentials(config)
@@ -28,7 +28,7 @@ async def check_prefetch(config) -> list:
                 root,
                 github=github,
                 cdk=cdk,
-                incremental=config.Update.PackageMode == "incremental",
+                incremental=config.updates.package_mode == "incremental",
             )
         )
     return requests

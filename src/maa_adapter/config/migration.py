@@ -12,13 +12,13 @@ def migrate_maa_stamina_pipeline(data: dict) -> tuple[dict, bool]:
     """保留完整旧配置，将原来启用的两类活动内容合并为动态库存目标。"""
 
     migrated = deepcopy(data) if isinstance(data, dict) else {}
-    if not migrated or migrated.get("Data", {}).get("StaminaPipelineVersion") == 1:
+    if not migrated or migrated.get("data", {}).get("stamina_pipeline_version") == 1:
         return migrated, False
-    task = migrated.setdefault("Task", {})
-    old_task = data.get("Task", {})
+    task = migrated.setdefault("task", {})
+    old_task = data.get("task", {})
     plans = []
-    if old_task.get("IfEventDepotMaintain", False):
-        saved = old_task.get("EventDepotMaintainPlans", "[]")
+    if old_task.get("if_event_depot_maintain", False):
+        saved = old_task.get("event_depot_maintain_plans", "[]")
         try:
             saved = json.loads(saved) if isinstance(saved, str) else saved
         except (TypeError, ValueError):
@@ -33,22 +33,22 @@ def migrate_maa_stamina_pipeline(data: dict) -> tuple[dict, bool]:
                 plan.setdefault("StageIndex", index)
                 plan["LegacyIndex"] = True
                 plans.append(plan)
-    if old_task.get("IfActivityFirst", True):
+    if old_task.get("if_activity_first", True):
         plans.append(
             {
                 "StageType": "activity",
-                "StageIndex": old_task.get("ActivityStageIndex", 1),
+                "StageIndex": old_task.get("activity_stage_index", 1),
                 "DropCount": 999,
                 "OrundumDropCount": 9999,
                 "LegacyActivityFirst": True,
             }
         )
-    task["IfEventDepotMaintain"] = bool(
-        old_task.get("IfEventDepotMaintain", False)
-        or old_task.get("IfActivityFirst", True)
+    task["if_event_depot_maintain"] = bool(
+        old_task.get("if_event_depot_maintain", False)
+        or old_task.get("if_activity_first", True)
     )
-    task["EventDepotMaintainPlans"] = json.dumps(plans, ensure_ascii=False)
-    state = migrated.setdefault("Data", {})
-    state["StaminaPipelineBackup"] = json.dumps(data, ensure_ascii=False)
-    state["StaminaPipelineVersion"] = 1
+    task["event_depot_maintain_plans"] = json.dumps(plans, ensure_ascii=False)
+    state = migrated.setdefault("data", {})
+    state["stamina_pipeline_backup"] = json.dumps(data, ensure_ascii=False)
+    state["stamina_pipeline_version"] = 1
     return migrated, True

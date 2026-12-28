@@ -182,7 +182,6 @@ async def prepare_maa_fluxdown_update(
     prepared: PreparedUpdate | None = None,
 ) -> str | None:
     """准备并登记可交给官方更新器的本体更新，返回版本结论，不接管时返回空值。"""
-    ...
 
 
 @overload
@@ -196,7 +195,6 @@ async def prepare_maa_fluxdown_update(
     prepared: PreparedUpdate | None = None,
 ) -> str | PreparedUpdate | None:
     """按调用方模式仅返回已下载材料或继续登记更新，无更新时返回版本，不接管时返回空值。"""
-    ...
 
 
 async def prepare_maa_fluxdown_update(
@@ -231,7 +229,7 @@ async def prepare_maa_fluxdown_update(
             logger.info("MAA 已有待安装包，保留原生更新登记")
             raise RuntimeError("MAA 仍有未安装的更新包，请先完成安装")
         if prepared is not None:
-            if config.Update.PackageMode != prepared.package_mode:
+            if config.updates.package_mode != prepared.package_mode:
                 raise RuntimeError("预下载后更新方式已变化，请重新检查更新")
             if release != prepared.release:
                 raise RuntimeError("MAA 安装已变化，请重新检查更新")
@@ -255,7 +253,7 @@ async def prepare_maa_fluxdown_update(
                 return None
             if (
                 read_installed_release(maa_root) != release
-                or config.Update.PackageMode != prepared.package_mode
+                or config.updates.package_mode != prepared.package_mode
                 or has_delegated_update_failure(maa_root)
                 or read_pending_update(maa_root) != pending_update
             ):
@@ -266,8 +264,8 @@ async def prepare_maa_fluxdown_update(
             )
             return prepared.version
         current, arch = release
-        package_mode = config.Update.PackageMode
-        channel = config.Update.Channel
+        package_mode = config.updates.package_mode
+        channel = config.updates.channel
         latest = await query_latest_maa_version(arch, channel, github=True)
         target_version, current_version = parse_version(latest), parse_version(current)
         if target_version is None or current_version is None:
@@ -347,7 +345,7 @@ async def prepare_maa_fluxdown_update(
         ):
             logger.info("下载期间更新来源已变更，保留文件但不登记安装")
             return None
-        if config.Update.PackageMode != package_mode:
+        if config.updates.package_mode != package_mode:
             raise RuntimeError("下载期间更新方式已变化，请重新检查更新")
         if download_only:
             part.replace(destination)
@@ -400,7 +398,7 @@ async def check_update_download(root: Path, config: MaaConfig) -> list:
     if release is None or has_delegated_update_failure(root):
         raise RuntimeError("无法确认 MAA 安装状态，请先在 MAA 内完成修复")
     current, arch = release
-    channel = config.Update.Channel
+    channel = config.updates.channel
     latest = await query_latest_maa_version(arch, channel, github=True)
     target_version, current_version = parse_version(latest), parse_version(current)
     if target_version is None or current_version is None:
@@ -412,7 +410,7 @@ async def check_update_download(root: Path, config: MaaConfig) -> list:
         latest=latest,
         arch=arch,
         channel=channel,
-        incremental=config.Update.PackageMode == "incremental",
+        incremental=config.updates.package_mode == "incremental",
     )
     return [
         DownloadRequest(

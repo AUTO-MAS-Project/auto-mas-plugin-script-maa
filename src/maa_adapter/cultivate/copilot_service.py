@@ -28,6 +28,18 @@ def _get_copilot_repository() -> _service_maa_copilot.CopilotRepository:
     return _copilot_repository
 
 
+async def close_copilot_repository() -> None:
+    """停用后清除同步状态，下一次启用从已完成的磁盘缓存开始。"""
+    global _copilot_repository
+    repository, _copilot_repository = _copilot_repository, None
+    if repository is None:
+        return
+    tasks = list(repository.tasks.values())
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+
+
 async def get_copilot_source(
     source: _service_maa_copilot.CopilotScope,
     query: str,

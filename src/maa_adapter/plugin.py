@@ -1,10 +1,10 @@
 """MAA 专项完整插件声明；模拟器复用宿主，游戏管理仍由宿主负责。"""
 
-from datetime import datetime, timezone
+import asyncio
+from datetime import UTC, datetime
 
 from auto_mas_core import (
     Config,
-    EmulatorExpect,
     ScriptAdapterPlugin,
     ScriptTypeDecl,
     TaskMode,
@@ -13,40 +13,31 @@ from fastapi import APIRouter
 
 from maa_adapter.api import router as maa_router
 from maa_adapter.api.backup import router as backup_router
+from maa_adapter.api.editor import router as editor_router
 from maa_adapter.api.stages import router as stage_router
 from maa_adapter.config.plan import MaaPlanConfig
 from maa_adapter.config.plugin import MaaPluginConfig
 from maa_adapter.config.script import MaaConfig
 from maa_adapter.config.user import MaaUserConfig
+from maa_adapter.native.restore import RESTORE_POOLS
 from maa_adapter.stages import fetch_stage
 from maa_adapter.stages.service import MaaStageService
 from maa_adapter.tasks.manager import MaaManager
 from maa_adapter.updates.prefetch import check_prefetch
 
 router = APIRouter()
-router.include_router(maa_router, prefix="/api/scripts", tags=["脚本管理"])
+router.include_router(maa_router, prefix="/api/plugin/maa_adapter", tags=["脚本管理"])
+router.include_router(editor_router)
 router.include_router(stage_router)
 router.include_router(backup_router)
-
-
-def maa_expect(entry):
-    """沿用来源分支的 MAA 设备要求，用户守卫基准先于本轮临时设置生效。"""
-    return EmulatorExpect(
-        width=1280,
-        height=720,
-        keep_alive=True,
-        high_frame_rate=False,
-        vertical_sync=False,
-        display_fps=False,
-        auto_rotate=False,
-        vram_strategy=("auto", "perf"),
-    )
 
 
 class Plugin(ScriptAdapterPlugin):
     config_class = MaaPluginConfig
     script_type_key = "MAA"
     api_router = router
+    requires = ("signflow.skland.roles", "signflow.skland.progression")
+    wants = ("obs.save_replay",)
     provides_services = {
         "arknights.stage_info": "stage_info",
         "arknights.stage_data": "stage_data",
@@ -63,10 +54,9 @@ class Plugin(ScriptAdapterPlugin):
             TaskMode.SCRIPT_VIEW,
         ),
         prefetch_check=check_prefetch,
-        expect_builder=maa_expect,
         activity_game="arknights",
-        game_kinds=("emulator",),
         supports_mod_avd=True,
+        restore_pools=tuple(RESTORE_POOLS),
     )
 
     async def pre_enable(self):
@@ -85,11 +75,35 @@ class Plugin(ScriptAdapterPlugin):
             read_cache=self.config.stage_cache.snapshot,
             write_cache=self.config.store_stage_cache,
             fetch=fetch_stage,
-            now=lambda: datetime.now(timezone.utc),
+            now=lambda: datetime.now(UTC),
             background_tasks=self.background_tasks,
         )
         MaaUserConfig.activity_stage_reader = self.stage_service.cached_activity_stages
         await self.stage_service.get_stage(wait_stale=False)
+
+    async def _close_shared_tasks(self) -> None:
+        """宿主已停止接收请求，回收跨请求共享、不会随单个等待者取消的任务。"""
+        from maa_adapter.cultivate.copilot_service import close_copilot_repository
+        from maa_adapter.cultivate.yituliu import cancel_shared_refreshes
+        from maa_adapter.updates.software.service import (
+            cancel_maa_software_update_precheck,
+        )
+
+        MaaUserConfig.activity_stage_reader = None
+        await asyncio.gather(
+            close_copilot_repository(),
+            cancel_shared_refreshes(),
+            cancel_maa_software_update_precheck(None),
+        )
+
+    async def on_disable(self) -> None:
+        await self._close_shared_tasks()
+
+    async def on_teardown(self) -> None:
+        await self._close_shared_tasks()
+
+    async def on_fail_cleanup(self, during, lifecycle_context, exc) -> None:
+        await self._close_shared_tasks()
 
     async def stage_data(self, *, refresh=False):
         """检查并提供本插件缓存的官方资源，不再读取宿主全局设置。"""

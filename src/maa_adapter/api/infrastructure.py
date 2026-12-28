@@ -1,7 +1,5 @@
 from typing import (
-    List,
     Literal,
-    Optional,
 )
 
 from auto_mas_core.host.models_schema import (
@@ -38,14 +36,14 @@ class UserInfrastPlanSelectOut(OutBase):
 class UserInfrastPlanComboxItem(BaseModel):
     label: str = Field(..., description="班次展示名")
     value: str = Field(..., description="班次索引, 即 MAA PlanSelect 值")
-    period: Optional[str] = Field(default=None, description="时段文本, 无时段为 None")
+    period: str | None = Field(default=None, description="时段文本, 无时段为 None")
 
 
 class UserInfrastPlanComboxOut(OutBase):
     state: Literal["period", "rotate", "mixed", "empty"] = Field(
         ..., description="排班表时段形态（mixed=时段不一致不可用）"
     )
-    data: List[UserInfrastPlanComboxItem] = Field(..., description="班次选项")
+    data: list[UserInfrastPlanComboxItem] = Field(..., description="班次选项")
 
 
 @router.post(
@@ -65,14 +63,13 @@ async def import_infrastructure(user: UserSetIn = Body(...)) -> OutBase:
         logger.opt(exception=True).warning(
             f"import_infrastructure失败: {type(e).__name__}: {e}"
         )
-        return OutBase(
-            code=500, status="error", message=f"{type(e).__name__}: {str(e)}"
-        )
+        return OutBase(code=500, status="error", message=f"{type(e).__name__}: {e!s}")
     return OutBase()
 
 
 @router.post(
     "/user/infrastructure/plan-select",
+    operation_id="set_infrast_plan_select_api_scripts_user_infrastructure_plan_select_post",
     openapi_extra={"x-auto-mas-mcp": True},
     tags=["Update"],
     summary="设置基建班次",
@@ -93,13 +90,14 @@ async def set_infrast_plan_select(
             f"set_infrast_plan_select失败: {type(e).__name__}: {e}"
         )
         return UserInfrastPlanSelectOut(
-            code=500, status="error", message=f"{type(e).__name__}: {str(e)}", index=-1
+            code=500, status="error", message=f"{type(e).__name__}: {e!s}", index=-1
         )
     return UserInfrastPlanSelectOut(index=index)
 
 
 @router.post(
     "/user/infrastructure/plan-select/get",
+    operation_id="get_infrast_plan_select_api_scripts_user_infrastructure_plan_select_get_post",
     openapi_extra={"x-auto-mas-mcp": True},
     tags=["Get"],
     summary="获取当前基建班次",
@@ -118,13 +116,14 @@ async def get_infrast_plan_select(
             f"get_infrast_plan_select失败: {type(e).__name__}: {e}"
         )
         return UserInfrastPlanSelectOut(
-            code=500, status="error", message=f"{type(e).__name__}: {str(e)}", index=-1
+            code=500, status="error", message=f"{type(e).__name__}: {e!s}", index=-1
         )
     return UserInfrastPlanSelectOut(index=index)
 
 
 @router.post(
     "/user/combox/infrastructure",
+    operation_id="get_user_combox_infrastructure_api_scripts_user_combox_infrastructure_post",
     openapi_extra={"x-auto-mas-mcp": True},
     tags=["Get"],
     summary="用户自定义基建排班可选项",
@@ -150,7 +149,7 @@ async def get_user_combox_infrastructure(
         return UserInfrastPlanComboxOut(
             code=500,
             status="error",
-            message=f"{type(e).__name__}: {str(e)}",
+            message=f"{type(e).__name__}: {e!s}",
             state="empty",
             data=[],
         )

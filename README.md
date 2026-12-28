@@ -1,14 +1,26 @@
 <!-- auto-mas:i18n
 {
   "display_name_i18n": {
+    "ja": "MAA アダプター",
+    "de_DE": "MAA-Adapter",
+    "sv_SE": "MAA-adapter",
+    "zh_TW": "MAA 專項",
     "zh_CN": "MAA 专项",
     "en": "MAA Adapter"
   },
   "description_i18n": {
+    "ja": "MAA 専用のスクリプトアダプター。",
+    "de_DE": "Spezialisierter Skriptadapter für MAA.",
+    "sv_SE": "Specialanpassad skriptadapter för MAA.",
+    "zh_TW": "MAA 專項適配外掛",
     "zh_CN": "MAA 专项适配插件",
     "en": "MAA specialized script adapter"
   },
   "tags_i18n": {
+    "ja": ["スクリプトアダプター", "アークナイツ"],
+    "de_DE": ["Skriptadapter", "Arknights"],
+    "sv_SE": ["Skriptadapter", "Arknights"],
+    "zh_TW": ["專項適配","明日方舟"],
     "zh_CN": [
       "专项适配",
       "明日方舟"
@@ -28,11 +40,12 @@
 ## 安装与发布
 
 发行包名为 **`auto-mas-maa-adapter`**，Python 导入名和插件 ID 为 **`maa_adapter`**。
-依赖 **`auto-mas-core>=5.9.0b1,<6`** 与 Python 3.12，宿主须包含游戏管理插件迁移。
+当前开发版依赖 **`auto-mas-core==5.10.0b2.dev6`** 与 Python 3.12。AUTO-MAS 5.10.0-beta.1 可继续使用 0.1.8。
+MAA 专项还需要启用 SignFlow 核心插件（`auto-mas-signflow>=0.1.2,<0.2`）。无需安装便笺、抽卡或登录工具。
 插件从市场安装后，不需要单独安装 MAA 适配源码。
 
 PyPI Trusted Publishing、构建、打标签发布及市场安装验证见 [发布说明](docs/PUBLISHING.md)。
-当前 wheel 只替换后端插件，MAA 前端组件仍随匹配的桌面宿主构建交付。
+wheel 随附本次构建的 MAA 面板和语言资源，由匹配的桌面宿主加载。
 
 历次更新见 [更新日志](CHANGELOG.md)。
 
@@ -42,10 +55,12 @@ PyPI Trusted Publishing、构建、打标签发布及市场安装验证见 [发�
 在托管列表正常新建 MAA，使用原有的托管、账号、养成和计划界面。旧托管、账号与计划的 UID 和配置保持不变。
 不再提供“创建测试托管”的临时设置入口。
 
+使用 ModAVD 时，请选择支持原生 ModAVD 连接的 MAA，并确认 ModAVD 安装目录中包含 `extras/modavd_extras.dll`。
+
 ## 归属与运行
 
 - `src/maa_adapter` 持有完整模型、专项 API、配置恢复、作业平台、更新、养成、日志观察与执行逻辑。
-- `frontend` 持有编辑页、计划表、养成组件、专项组合函数、元数据及图标；当前由宿主前端构建收集入口，随桌面应用交付，Python wheel 不替换桌面渲染产物。
+- `frontend` 持有编辑页、计划表、养成组件、专项组合函数、元数据及图标；发布流程按锁文件安装依赖，重建面板并将产物打入 wheel 和源码包。
 - `i18n` 持有 MAA 专属界面词条，公共词条仍使用 core。HTTP 路径和路由名保留原有公开契约，插件停用后专项 HTTP 路径随调用门排空后卸载。
 - L2 持有托管锁、预下载会话与本次进程归属，停止前先确认安装停写和配置保存；L3 使用 `UserExpander`，L4 使用 `ModeWorker`，用户锁内完成恢复。
 - 自动代理继续复用宿主的模拟器、通知、历史及社区公共服务；没有创建游戏适配插件。
@@ -99,7 +114,19 @@ $env:AUTO_MAS_HOST_SOURCE = "D:/Dev/AUTO-MAS"
 & "$env:AUTO_MAS_HOST_SOURCE/.venv/Scripts/python.exe" -m pytest tests -q
 ```
 
-宿主侧保留更广的专项回归：`uv run --no-sync python -m pytest tests/task -k maa plugins/maa_adapter/tests -q`。
+此处覆盖 MAA 的更新、运行额度、原生配置保存和发行包。宿主继续验证插件装载与共享接口。
 
 浏览器通过 `frontend/e2e/run.mjs` 运行 `@plugins|@maa-plan-display|@maa-update`。
 进程、网络及设备边界采用隔离替身的检查不代表真实 MAA、游戏或模拟器验收。
+
+## 森空岛练度
+
+在 SignFlow 添加森空岛账号后，可在干员养成中选择绑定的明日方舟角色。原有绑定沿用账号组和游戏 UID。角色列表和练度分别通过 `signflow.skland.roles` 与 `signflow.skland.progression` 获取。预览可复用五分钟内的快照，手动刷新失败时保留旧值。
+
+执行前同步失败时，MAA 会像未绑定森空岛时一样，先用当前账号的本地识别档案规划养成，再随原队列的「更新数据」识别干员。补跑时不重复执行已完成的「更新数据」。档案过期可能导致多刷材料。缺少必要练度的干员本轮暂缓，目标保留。下轮会自动重试森空岛同步。
+
+## OBS 失败回放
+
+安装「OBS 失败回放」插件，在工具箱中完成配置并开启回放。然后编辑需要录制的 MAA 托管，在「运行配置」中打开「OBS 失败回放」并保存。每个托管独立设置，默认关闭。未安装或停用插件时隐藏此项，重新启用插件后保留原设置。
+
+开启后，MAA 仅在账号最终失败时请求 `obs.save_replay`，将返回的视频与失败截图一同归档。服务不可用时照常保存历史。重试过程、手动停止和桌面分身不采集主桌面。

@@ -21,12 +21,10 @@ from functools import partial
 from pathlib import Path
 
 from auto_mas_core import TaskMode, UserExpander
-from auto_mas_core.devices.task import game_device_id, game_target_id
 from auto_mas_core.host.config import config_manager
 from auto_mas_core.host.core import (
     Config,
     GameMaintenance,
-    GameManager,
     Notify,
     Publisher,
 )
@@ -46,7 +44,6 @@ from auto_mas_core.host.core_script_update import (
     auto_recover_script_install,
     run_script_update,
 )
-from auto_mas_core.host.core_ws import protocol
 from auto_mas_core.host.models_notification_report import (
     TaskResultData,
     TaskResultReport,
@@ -137,16 +134,16 @@ class MaaManager(UserExpander[MaaConfig]):
 
     def maintenance_game(self, user_config: UserConfigType) -> str | None:
         """按 MAA 账号服务器识别宿主维护公告对应的游戏键，不支持的服务器不参与维护判断。"""
-        if isinstance(user_config, MaaUserConfig) and user_config.Info.Server in (
+        if isinstance(user_config, MaaUserConfig) and user_config.info.server in (
             "Official",
             "Bilibili",
         ):
             return "arknights"
         return None
 
-    def __init__(self, script, config):
+    def __init__(self, script, config, *, device=None):
         """绑定 L3 专项上下文，初始化用户选择、维护跳过、更新准备、原生配置恢复与通知汇总状态。"""
-        super().__init__(script, config)
+        super().__init__(script, config, device=device)
         self.execution_mode = (
             "ScriptConfig"
             if self.task_info.mode == TaskMode.SCRIPT_VIEW
@@ -155,7 +152,7 @@ class MaaManager(UserExpander[MaaConfig]):
         self.user_config = config.users
         self.maintenance_only = False
         self._maintenance_skipped = set()
-        self.has_proxy_run = False
+        self.emulator_needs_close = False
         self.begin_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         self._rollup_image_pairs = []
         self._default_user = None
@@ -166,9 +163,7 @@ class MaaManager(UserExpander[MaaConfig]):
         # 靠这个标志解锁（对齐 SRC 的 config_lock_acquired）
         self.config_lock_acquired = False
         self._resource_access: ExitStack = ExitStack()
-        self._device_provider = None
         self.game_update_results: dict[str, _utils_game_update.GameUpdateResult] = {}
-        self._game_update_tasks: list[EmulatorGameUpdateTask] = []
         self._update_config_dir: Path | None = None
         self._pending_update: tuple[str, str] | None = None
         self._active_proxy_task: AutoProxyTask | None = None
@@ -276,23 +271,22 @@ class MaaManager(UserExpander[MaaConfig]):
         except (OSError, ValueError) as error:
             logger.warning(f"MAA 本体更新: 无法恢复原生待更新登记: {error}")
 
-    async def update_game_before_run(self) -> None:
+    async def update_game_before_run(self, task: AutoProxyTask) -> None:
         """更新游戏客户端，不执行代理或账号前后置脚本。"""
         script_config = Config.ScriptConfig[uuid.UUID(self.script_info.info.script_id)]
         if not isinstance(script_config, MaaConfig):
             raise TypeError("托管配置类型错误")
-        selected = self.selected_user_configs()
-        if not selected or not script_config.Run.IfCheckGameUpdate:
+        if not script_config.run.if_check_game_update or task.device is None:
             return
         # 更新与代理分开执行，但更新期间仍保护设备配置，避免安装到变更后的实例。
         self.config_lock_acquired = True
         try:
-            device_provider = self._device_provider or GameManager.get_emulator_instance
-            emulator = await device_provider(str(game_target_id(script_config)))
+            emulator = task.emulator
             if emulator is None:
                 raise ValueError("游戏更新缺少已绑定的模拟器实例")
-            servers = dict.fromkeys((user.Info.Server for _, user in selected))
-            for server in servers:
+            server = task.user_config.info.server
+            result = self.game_update_results.get(server)
+            if result is None:
                 update_task = EmulatorGameUpdateTask(
                     script_info=self.script_info,
                     script_config=script_config,
@@ -302,11 +296,11 @@ class MaaManager(UserExpander[MaaConfig]):
                     checker=ensure_game_updated,
                     allow_mod_avd=True,
                 )
-                # 先登记，取消落在启动设备期间时收尾也能找到对应任务。
-                self._game_update_tasks.append(update_task)
                 await self._run_game_update(update_task)
-                if update_task.result is not None:
-                    self.game_update_results[server] = update_task.result
+                result = update_task.result
+                if result is not None:
+                    self.game_update_results[server] = result
+            task.game_update_result = result
         except Exception as error:
             logger.warning(f"游戏更新准备失败，沿用原代理流程: {error}")
         finally:
@@ -324,12 +318,9 @@ class MaaManager(UserExpander[MaaConfig]):
         script_config = Config.ScriptConfig[uuid.UUID(self.script_info.info.script_id)]
         if not isinstance(script_config, MaaConfig):
             return "托管配置类型错误, 不是MAA托管类型"
-        if game_target_id(script_config) == "-" or game_device_id(script_config) in [
-            "",
-            "-",
-        ]:
-            return "未完成模拟器配置, 请检查托管配置中的模拟器设置！"
-        root_path = script_config.Info.Path
+        if self.task_info.mode == TaskMode.AUTO_PROXY and self.emulator is None:
+            return "未完成模拟器配置，请在托管设置中选择模拟器和实例"
+        root_path = script_config.info.path
         if root_path is None or not root_path.is_dir():
             return "MAA.exe文件不存在, 请检查MAA路径设置！"
         if not (root_path / "MAA.exe").is_file():
@@ -363,7 +354,7 @@ class MaaManager(UserExpander[MaaConfig]):
 
         return any(
             read_config_base(config, CONFIG_BASE_SHARED) == CONFIG_BASE_SHARED
-            for uid, config in self.script_config.UserData.items()
+            for uid, config in self.script_config.users.items()
             if self.is_user_selected(uid) and self.can_run_user(config)
         )
 
@@ -371,7 +362,7 @@ class MaaManager(UserExpander[MaaConfig]):
         """运行前准备"""
 
         script_config = self.script_config
-        install = script_config.Info.Path
+        install = script_config.info.path
         if install is None:
             raise ValueError("MAA 路径未配置")
         write_lock = get_resource_write_lock(install)
@@ -389,20 +380,14 @@ class MaaManager(UserExpander[MaaConfig]):
                 raise RuntimeError("无法关闭 MAA，暂不恢复或覆盖原生配置")
         self.config_lock_acquired = True
         self.script_config = script_config
-        self.user_config = self.script_config.UserData
+        self.user_config = self.script_config.users
         logger.success(f"{self.script_info.info.script_id}已锁定, MAA配置提取完成")
 
-        root_path = self.script_config.Info.Path
+        root_path = self.script_config.info.path
         if root_path is None:
             raise ValueError("Path未配置，请检查路径设置")
         self.maa_set_path = root_path / "config"
         self.temp_path = Path.cwd() / f"data/{self.script_info.info.script_id}/Temp"
-
-        # 初始化模拟器管理器
-        device_provider = self._device_provider or GameManager.get_emulator_instance
-        self._emulator_override = await device_provider(
-            str(game_target_id(self.script_config))
-        )
 
         # 先处置上次崩溃残留的快照, 再备份原始配置。无条件清空会把崩溃后唯一
         # 一份原始配置副本删掉, 让注入污染的状态固化成「原始配置」。
@@ -438,8 +423,6 @@ class MaaManager(UserExpander[MaaConfig]):
         await self._recover_unconfirmed_update()
         if self.task_info.mode != TaskMode.AUTO_PROXY:
             await self._prepare_default_user()
-        elif self.script_config.Run.IfCheckGameUpdate:
-            await self.update_game_before_run()
 
     def _recover_previous_run(self) -> None:
         """处置上次崩溃残留的原始配置快照。"""
@@ -498,7 +481,7 @@ class MaaManager(UserExpander[MaaConfig]):
         async def install_resources() -> None:
             """按当前托管凭据选择资源来源，准备恢复安装所需的 MAA 资源。"""
             cdk = resolve_takeover_cdk(
-                str(self.script_config.Update.MirrorChyanCDK or "")
+                str(self.script_config.updates.mirror_chyan_cdk or "")
             )
             await prepare_install_resources(root, cdk=cdk or None, github=not bool(cdk))
 
@@ -585,7 +568,7 @@ class MaaManager(UserExpander[MaaConfig]):
         """按任务模式判断账号是否需要执行，自动代理同时要求账号启用且剩余天数不为零。"""
         assert isinstance(entry, MaaUserConfig)
         return self.task_info.mode != TaskMode.AUTO_PROXY or (
-            entry.Info.Status and entry.Info.RemainedDay != 0
+            entry.info.enabled and entry.info.remained_day != 0
         )
 
     def worker_accounts(self, user, config):
@@ -599,18 +582,19 @@ class MaaManager(UserExpander[MaaConfig]):
         from maa_adapter.config.user import MaaUserConfig
 
         self._default_user = MaaUserConfig.build(
-            Info={"Name": "共享配置", "Base": "shared", "IfQuickConfig": False}
+            info={"name": "共享配置", "mode": "shared", "if_quick_config": False}
         )
         await self._default_user.activate()
 
-    def build_worker(self, user, config):
+    def build_worker(self, user, config, *, device=None):
         """按任务模式创建自动代理、脚本配置或脚本查看 L4，并绑定当前用户及已锁配置。"""
         worker = {
             TaskMode.AUTO_PROXY: AutoProxyTask,
             TaskMode.SCRIPT_CONFIG: ScriptConfigTask,
             TaskMode.SCRIPT_VIEW: ScriptViewTask,
-        }[self.task_info.mode](self, user, config)
-        return worker
+        }[self.task_info.mode]
+        shared = self.device if self.task_info.mode == TaskMode.AUTO_PROXY else None
+        return worker(self, user, config, device=shared)
 
     async def spawn(self, child):
         """在 L4 执行前处理维护与手动更新限制，准备一次性更新，执行后汇总截图并登记待恢复状态。"""
@@ -619,25 +603,19 @@ class MaaManager(UserExpander[MaaConfig]):
             if window is not None:
                 await self._skip_maintenance(child.user_info, window)
                 return
-            result = child.game_update_result
-            if result is not None and result.status == "NeedManualUpdate":
-                await self.record_user_state(
-                    child.user_info, status="异常", reason=result.message
-                )
-                return
             # L3 已持有账号锁；按账号服务器的游戏日重置，手动运行不受队列上限约束。
             config = child.user_config
             assert isinstance(config, MaaUserConfig)
-            now = game_now(config.Info.Server)
-            if config.Data.LastProxyDate.date() != now.date():
-                config.Data.LastProxyDate = now
-                config.Data.ProxyTimes = 0
+            now = game_now(config.info.server)
+            if config.data.last_proxy_date.date() != now.date():
+                config.data.last_proxy_date = now
+                config.data.proxy_times = 0
                 await config.commit()
-            limit = self.script_config.Run.ProxyTimesLimit
+            limit = self.script_config.run.proxy_times_limit
             if (
                 self.task_info.is_queue_task
                 and limit != 0
-                and config.Data.ProxyTimes >= limit
+                and config.data.proxy_times >= limit
             ):
                 await self.record_user_state(
                     child.user_info,
@@ -645,8 +623,14 @@ class MaaManager(UserExpander[MaaConfig]):
                     reason="今日代理次数已达上限, 跳过该账号",
                 )
                 return
-            self.has_proxy_run = True
             self._active_proxy_task = child
+            await self.update_game_before_run(child)
+            result = child.game_update_result
+            if result is not None and result.status == "NeedManualUpdate":
+                await self.record_user_state(
+                    child.user_info, status="异常", reason=result.message
+                )
+                return
             await self._prepare_software_update_once(child)
         elif isinstance(child, ScriptConfigTask):
             self._active_config_task = child
@@ -713,7 +697,7 @@ class MaaManager(UserExpander[MaaConfig]):
             raise MaaUpdateUnsafeError(
                 "MAA 官方更新器报告安装失败，不能安全启动后续账号任务"
             )
-        if self.script_config.Update.TakeoverEnabled and (
+        if self.script_config.updates.takeover_enabled and (
             not (root / "MAA.exe").is_file()
             or (
                 (release := read_installed_release(root)) is None
@@ -727,7 +711,7 @@ class MaaManager(UserExpander[MaaConfig]):
 
     async def _prepare_software_update(self, task: AutoProxyTask) -> bool:
         """启动前尽力更新；普通准备失败时沿用当前安装继续任务。"""
-        if not self.script_config.Update.TakeoverEnabled:
+        if not self.script_config.updates.takeover_enabled:
             if has_incomplete_resource_update(self.maa_set_path.parent):
                 raise MaaUpdateUnsafeError(
                     "MAA 资源更新未完成，请开启更新接管修复后重试"
@@ -776,7 +760,7 @@ class MaaManager(UserExpander[MaaConfig]):
             with suppress(Exception):
                 await Publisher.send(
                     id=self.task_info.task_id,
-                    type=protocol.TASK_NOTICE,
+                    type="task.notice",
                     data=WSTaskNoticeData(level="warning", message=message),
                 )
             return False
@@ -795,7 +779,7 @@ class MaaManager(UserExpander[MaaConfig]):
                 config_dirs=[task.update_config_dir, self.maa_set_path],
             )
             latest = await query_latest_maa_version(
-                release[1], self.script_config.Update.Channel, github=github
+                release[1], self.script_config.updates.channel, github=github
             )
             target_clock = await latest_resource_clock(github=github, current=clock)
             enabled, _ = resolve_takeover_credentials(self.script_config)
@@ -821,7 +805,7 @@ class MaaManager(UserExpander[MaaConfig]):
         )
         mirror_enabled, cdk = resolve_takeover_credentials(self.script_config)
         if not github and not mirror_enabled:
-            if self.script_config.Update.TakeoverEnabled:
+            if self.script_config.updates.takeover_enabled:
                 raise RuntimeError(
                     "无法代理 MAA 原生 CDK 的启动前下载；请在此脚本的更新配置中填写 CDK"
                 )
@@ -880,7 +864,7 @@ class MaaManager(UserExpander[MaaConfig]):
             cdk=cdk,
             github=github,
             progress=resource_progress,
-            incremental=self.script_config.Update.PackageMode == "incremental",
+            incremental=self.script_config.updates.package_mode == "incremental",
         )
         return True
 
@@ -888,10 +872,11 @@ class MaaManager(UserExpander[MaaConfig]):
         self, *, target: str | None = None
     ) -> None:
         """复用官方安装入口；进程未退出或安装结果不明时阻止启动。"""
+        root = self.maa_set_path.parent
         await self.script_info.set_log("正在等待 MAA 官方更新器处理本地更新包")
         try:
             await update_maa(
-                self.maa_set_path.parent,
+                root,
                 snapshot_path=self.temp_path,
                 script_id=self.script_info.info.script_id,
             )
@@ -902,12 +887,17 @@ class MaaManager(UserExpander[MaaConfig]):
             raise MaaUpdateUnsafeError(
                 "MAA 官方安装过程异常，未确认安装可用，请先完成修复"
             ) from error
-        if has_delegated_update_failure(self.maa_set_path.parent):
+        if has_delegated_update_failure(root):
             raise MaaUpdateUnsafeError(
                 "MAA 官方更新器报告安装失败，请先在 MAA 内完成修复"
             )
+        # MAA.dll 的版本正确不代表启动程序仍在，首个账号也需要在启动游戏前拦下。
+        if not (root / "MAA.exe").is_file():
+            raise MaaUpdateUnsafeError(
+                "MAA 更新后找不到 MAA.exe，已停止托管，请先修复 MAA 安装"
+            )
         if target is not None:
-            installed = read_installed_release(self.maa_set_path.parent)
+            installed = read_installed_release(root)
             actual = parse_version(installed[0]) if installed else None
             expected = parse_version(target)
             if not (actual and expected and compare_versions(actual, expected) >= 0):
@@ -918,9 +908,8 @@ class MaaManager(UserExpander[MaaConfig]):
     async def _business_final(self):
         """运行结束后的收尾工作"""
         try:
-            if not self.prepared or not self.has_proxy_run:
-                for update_task in self._game_update_tasks:
-                    await update_task.close_owned_emulator()
+            if self.emulator_needs_close:
+                self.emulator_needs_close = not await close_emulator(self)
             if self.maintenance_only:
                 return
 
@@ -944,9 +933,6 @@ class MaaManager(UserExpander[MaaConfig]):
             self.config_lock_acquired = False
 
             if self.execution_mode in ["AutoProxy"]:
-                # 准备期间才开始维护时，未实际代理任何账号，不关闭原有模拟器。
-                if self.has_proxy_run:
-                    await close_emulator(self)
                 await config_manager.flush()
 
                 title = f"{datetime.now().strftime('%m-%d')} | {self.script_info.info.name or '空白'}的{_utils_constants.TASK_MODE_ZH[self.execution_mode]}任务报告"
@@ -972,7 +958,7 @@ class MaaManager(UserExpander[MaaConfig]):
                     logger.opt(exception=True).warning(f"推送代理结果时出现异常: {e}")
                     await Publisher.send(
                         id=self.task_info.task_id,
-                        type=protocol.TASK_NOTICE,
+                        type="task.notice",
                         data=WSTaskNoticeData(
                             level="error", message=f"推送代理结果时出现异常: {e}"
                         ),
@@ -991,7 +977,7 @@ class MaaManager(UserExpander[MaaConfig]):
         logger.opt(exception=True).warning(f"MAA任务出现异常: {exc}")
         await Publisher.send(
             id=self.task_info.task_id,
-            type=protocol.TASK_NOTICE,
+            type="task.notice",
             data=WSTaskNoticeData(level="error", message=f"MAA任务出现异常: {exc}"),
         )
 
@@ -1001,6 +987,13 @@ class MaaManager(UserExpander[MaaConfig]):
             await operation.main_task()
         finally:
             await operation.final_task()
+            if (
+                operation.result is not None
+                and operation.result.status == "NeedManualUpdate"
+            ):
+                await operation.close_owned_emulator()
+            if operation.owns_emulator:
+                self.emulator_needs_close = True
 
     @property
     def stopped_manually(self):

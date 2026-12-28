@@ -109,64 +109,64 @@ def mas_config_dir(script_id: str, owner: str) -> Path:
 # ══════════════════ MAS 配置（池按账号，目标路径按 owner） ══════════════════
 
 _OVERLAY_INFO_KEYS = (
-    "Server",
-    "Id",
-    "Base",
-    "IfQuickConfig",
+    "server",
+    "id",
+    "mode",
+    "if_quick_config",
 )
 """MAS 页面账号身份与配置文件来源字段（UserData.Info，运行时注入 gui.new.json）"""
 
 _OVERLAY_STAGE_KEYS = (
-    "StageMode",
-    "MedicineNumb",
-    "SeriesNumb",
-    "Stage",
-    "Stage_1",
-    "Stage_2",
-    "Stage_3",
+    "stage_mode",
+    "medicine_numb",
+    "series_numb",
+    "stage",
+    "stage_1",
+    "stage_2",
+    "stage_3",
 )
 """MAS 页面关卡与理智参数（UserData.Stage，运行时注入 gui.new.json）"""
 
 _OVERLAY_TASK_KEYS = (
-    "IfStartUp",
-    "IfFight",
-    "IfInfrast",
-    "IfRecruit",
-    "IfMall",
-    "IfAward",
-    "IfSwitchTheme",
-    "IfDepotMaintain",
-    "DepotMaintainPlans",
-    "DepotMaintainMedicineNumb",
-    "DepotMaintainStoneNumb",
-    "IfEventDepotMaintain",
-    "EventDepotMaintainPlans",
-    "EventDepotMaintainMedicineNumb",
-    "EventDepotMaintainStoneNumb",
-    "IfGreenTicketStore",
-    "IfActivityFirst",
-    "ActivityStageIndex",
-    "ActivityMedicineNumb",
-    "IfCultivate",
-    "CultivateTargets",
-    "CultivateMedicineNumb",
-    "CultivateStoneNumb",
-    "CultivateAutoRaise",
-    "CultivateAllOwned",
-    "CultivateSkipDuringActivity",
-    "CultivateSkipDuringResourceCollection",
-    "Annihilation",
-    "AnnihilationStartWeekday",
-    "InfrastMode",
-    "InfrastName",
+    "if_start_up",
+    "if_fight",
+    "if_infrast",
+    "if_recruit",
+    "if_mall",
+    "if_award",
+    "if_switch_theme",
+    "if_depot_maintain",
+    "depot_maintain_plans",
+    "depot_maintain_medicine_numb",
+    "depot_maintain_stone_numb",
+    "if_event_depot_maintain",
+    "event_depot_maintain_plans",
+    "event_depot_maintain_medicine_numb",
+    "event_depot_maintain_stone_numb",
+    "if_green_ticket_store",
+    "if_activity_first",
+    "activity_stage_index",
+    "activity_medicine_numb",
+    "if_cultivate",
+    "cultivate_targets",
+    "cultivate_medicine_numb",
+    "cultivate_stone_numb",
+    "cultivate_auto_raise",
+    "cultivate_all_owned",
+    "cultivate_skip_during_activity",
+    "cultivate_skip_during_resource_collection",
+    "annihilation",
+    "annihilation_start_weekday",
+    "infrast_mode",
+    "infrast_name",
 )
 """MAS 页面任务开关与参数（UserData.Task，运行时注入 gui.new.json）"""
 
 _OVERLAY_KEY_GROUPS = {
-    "Info": _OVERLAY_INFO_KEYS,
-    "Stage": _OVERLAY_STAGE_KEYS,
-    "Task": _OVERLAY_TASK_KEYS,
-    "Data": ("StaminaPipelineVersion", "StaminaPipelineBackup"),
+    "info": _OVERLAY_INFO_KEYS,
+    "stage": _OVERLAY_STAGE_KEYS,
+    "task": _OVERLAY_TASK_KEYS,
+    "data": ("stamina_pipeline_version", "stamina_pipeline_backup"),
 }
 """侧车字段的配置段归属（各段键名无交集，侧车内平铺存储）"""
 
@@ -174,94 +174,94 @@ _OVERLAY_KEY_GROUP = {
     key: group for group, keys in _OVERLAY_KEY_GROUPS.items() for key in keys
 }
 
-_OVERLAY_PREVIEW_ONLY_KEYS = {"Base"}
+_OVERLAY_PREVIEW_ONLY_KEYS = {"mode"}
 """仅预览不回填的字段：配置文件来源决定恢复目标目录，恢复时以当前值为准"""
 
 # 预览分区一：与 MAA GUI 概念对应的字段（恢复后可在 MAA GUI 对照）
 _OVERLAY_MAA_ORDER = (
-    "Server",
-    "Id",
-    "IfStartUp",
-    "IfFight",
-    "IfInfrast",
-    "IfRecruit",
-    "IfMall",
-    "IfAward",
-    "IfSwitchTheme",
-    "IfDepotMaintain",
-    "MedicineNumb",
-    "SeriesNumb",
-    "Stage",
-    "Annihilation",
-    "InfrastMode",
-    "InfrastName",
+    "server",
+    "id",
+    "if_start_up",
+    "if_fight",
+    "if_infrast",
+    "if_recruit",
+    "if_mall",
+    "if_award",
+    "if_switch_theme",
+    "if_depot_maintain",
+    "medicine_numb",
+    "series_numb",
+    "stage",
+    "annihilation",
+    "infrast_mode",
+    "infrast_name",
 )
 # 预览分区二：MAS 独有字段（MAA GUI 无对应概念，「查看详细配置」看不到，
 # 必须全量进预览）
 _OVERLAY_MAS_ONLY_ORDER = (
-    "Base",
-    "StageMode",
-    "AnnihilationStartWeekday",
-    "IfEventDepotMaintain",
-    "EventDepotMaintainPlans",
-    "EventDepotMaintainMedicineNumb",
-    "EventDepotMaintainStoneNumb",
-    "IfActivityFirst",
-    "ActivityStageIndex",
-    "ActivityMedicineNumb",
-    "IfCultivate",
-    "CultivateTargets",
-    "CultivateMedicineNumb",
-    "CultivateStoneNumb",
-    "CultivateAutoRaise",
-    "CultivateAllOwned",
-    "CultivateSkipDuringActivity",
-    "CultivateSkipDuringResourceCollection",
-    "DepotMaintainPlans",
-    "DepotMaintainMedicineNumb",
-    "DepotMaintainStoneNumb",
-    "IfGreenTicketStore",
+    "mode",
+    "stage_mode",
+    "annihilation_start_weekday",
+    "if_event_depot_maintain",
+    "event_depot_maintain_plans",
+    "event_depot_maintain_medicine_numb",
+    "event_depot_maintain_stone_numb",
+    "if_activity_first",
+    "activity_stage_index",
+    "activity_medicine_numb",
+    "if_cultivate",
+    "cultivate_targets",
+    "cultivate_medicine_numb",
+    "cultivate_stone_numb",
+    "cultivate_auto_raise",
+    "cultivate_all_owned",
+    "cultivate_skip_during_activity",
+    "cultivate_skip_during_resource_collection",
+    "depot_maintain_plans",
+    "depot_maintain_medicine_numb",
+    "depot_maintain_stone_numb",
+    "if_green_ticket_store",
 )
 
 _OVERLAY_FIELD_LABELS = {
-    "Server": "服务器",
-    "Id": "账号",
-    "Base": "配置文件来源",
-    "StageMode": "关卡配置模式",
-    "IfStartUp": "自动唤醒",
-    "IfFight": "理智作战",
-    "IfInfrast": "基建换班",
-    "IfRecruit": "公开招募",
-    "IfMall": "信用收支",
-    "IfAward": "领取奖励",
-    "IfSwitchTheme": "更换主题",
-    "IfDepotMaintain": "库存保持",
-    "DepotMaintainPlans": "库存保持计划",
-    "DepotMaintainMedicineNumb": "普通库存保持理智药数量",
-    "DepotMaintainStoneNumb": "普通库存保持源石数量",
-    "CultivateMedicineNumb": "干员养成理智药数量",
-    "CultivateStoneNumb": "干员养成源石数量",
-    "IfEventDepotMaintain": "活动关均衡理智",
-    "EventDepotMaintainPlans": "活动库存目标",
-    "EventDepotMaintainMedicineNumb": "活动库存保持理智药数量",
-    "EventDepotMaintainStoneNumb": "活动库存保持源石数量",
-    "IfGreenTicketStore": "绿票商店",
-    "IfActivityFirst": "活动关优先",
-    "ActivityStageIndex": "活动关卡序号",
-    "ActivityMedicineNumb": "活动理智药",
-    "IfCultivate": "干员养成",
-    "CultivateTargets": "养成目标",
-    "CultivateAutoRaise": "自动培养干员",
-    "CultivateAllOwned": "全部已有干员培养托管",
-    "CultivateSkipDuringActivity": "活动期间跳过",
-    "CultivateSkipDuringResourceCollection": "资源收集期间跳过",
-    "MedicineNumb": "吃理智药",
-    "SeriesNumb": "连战次数",
-    "Stage": "关卡",
-    "Annihilation": "剿灭模式",
-    "AnnihilationStartWeekday": "剿灭开始星期",
-    "InfrastMode": "基建模式",
-    "InfrastName": "基建配置",
+    "server": "服务器",
+    "id": "账号",
+    "mode": "配置文件来源",
+    "stage_mode": "关卡配置模式",
+    "if_start_up": "自动唤醒",
+    "if_fight": "理智作战",
+    "if_infrast": "基建换班",
+    "if_recruit": "公开招募",
+    "if_mall": "信用收支",
+    "if_award": "领取奖励",
+    "if_switch_theme": "更换主题",
+    "if_depot_maintain": "库存保持",
+    "depot_maintain_plans": "库存保持计划",
+    "depot_maintain_medicine_numb": "普通库存保持理智药数量",
+    "depot_maintain_stone_numb": "普通库存保持源石数量",
+    "cultivate_medicine_numb": "干员养成理智药数量",
+    "cultivate_stone_numb": "干员养成源石数量",
+    "if_event_depot_maintain": "活动关均衡理智",
+    "event_depot_maintain_plans": "活动库存目标",
+    "event_depot_maintain_medicine_numb": "活动库存保持理智药数量",
+    "event_depot_maintain_stone_numb": "活动库存保持源石数量",
+    "if_green_ticket_store": "绿票商店",
+    "if_activity_first": "活动关优先",
+    "activity_stage_index": "活动关卡序号",
+    "activity_medicine_numb": "活动理智药",
+    "if_cultivate": "干员养成",
+    "cultivate_targets": "养成目标",
+    "cultivate_auto_raise": "自动培养干员",
+    "cultivate_all_owned": "全部已有干员培养托管",
+    "cultivate_skip_during_activity": "活动期间跳过",
+    "cultivate_skip_during_resource_collection": "资源收集期间跳过",
+    "medicine_numb": "吃理智药",
+    "series_numb": "代理倍率",
+    "stage": "关卡",
+    "annihilation": "剿灭模式",
+    "annihilation_start_weekday": "剿灭开始星期",
+    "infrast_mode": "基建模式",
+    "infrast_name": "基建配置",
 }
 """侧车字段中文标签（MAA 对应区对齐 MAA 编辑页词表）"""
 
@@ -275,19 +275,19 @@ _SERVER_LABELS = {
 }
 _ANNIHILATION_LABELS = {
     "Close": "关闭",
-    "Annihilation": "当期剿灭",
+    "annihilation": "当期剿灭",
     "Chernobog@Annihilation": "切尔诺伯格",
     "LungmenOutskirts@Annihilation": "龙门市郊",
     "LungmenDowntown@Annihilation": "龙门市区",
 }
 _WEEKDAY_LABELS = {
-    "Monday": "周一",
-    "Tuesday": "周二",
-    "Wednesday": "周三",
-    "Thursday": "周四",
-    "Friday": "周五",
-    "Saturday": "周六",
-    "Sunday": "周日",
+    "monday": "周一",
+    "tuesday": "周二",
+    "wednesday": "周三",
+    "thursday": "周四",
+    "friday": "周五",
+    "saturday": "周六",
+    "sunday": "周日",
 }
 _INFRAST_MODE_LABELS = {"Normal": "标准", "Rotation": "轮换", "Custom": "自定义"}
 """枚举字段取值中文词表（对齐编辑页选项；未知取值显示原文）"""
@@ -308,13 +308,30 @@ def read_overlay_values(config: ConfigEntry) -> dict:
         fields = group_config.model_dump(
             mode="json", include=set(keys), context={"audience": "export"}
         )
-        if group == "Task":
+        if group == "task":
             # export 排除虚拟字段，备份预览仍需保留基建方案名称。
-            fields["InfrastName"] = group_config.InfrastName
+            fields["infrast_name"] = group_config.infrast_name
         for key in keys:
             if (value := fields[key]) is not None:
                 values[key] = value
     return values
+
+
+def _canonical_overlay(overlay: dict) -> dict:
+    """历史侧车通过配置模型的旧字段标记读取，归档原件保持不变。"""
+    from auto_mas_core.host.config_hints import migrate_legacy_fields
+
+    from maa_adapter.config.user import MaaUserConfig
+
+    grouped = migrate_legacy_fields(
+        MaaUserConfig, {group: dict(overlay) for group in _OVERLAY_KEY_GROUPS}
+    )
+    return {
+        key: grouped[group][key]
+        for group, keys in _OVERLAY_KEY_GROUPS.items()
+        for key in keys
+        if key in grouped[group]
+    }
 
 
 def group_overlay(overlay: dict) -> dict[str, dict]:
@@ -327,7 +344,7 @@ def group_overlay(overlay: dict) -> dict[str, dict]:
     """
 
     grouped: dict[str, dict] = {}
-    for key, value in overlay.items():
+    for key, value in _canonical_overlay(overlay).items():
         if key in _OVERLAY_PREVIEW_ONLY_KEYS:
             continue
         group = _OVERLAY_KEY_GROUP.get(key)
@@ -350,14 +367,14 @@ def collect_mas_files(
     """
 
     mas_dir = Path(mas_dir)
-    files: dict[str, "Path | str"] = {}
+    files: dict[str, Path | str] = {}
     if mas_dir.is_dir():
         files.update(_utils_config_archive.dir_files(mas_dir))
     if overlay:
         files[_utils_config_archive.OVERLAY_SIDECAR_NAME] = json.dumps(
             overlay, ensure_ascii=False, indent=2
         )
-        old_config = overlay.get("StaminaPipelineBackup")
+        old_config = overlay.get("stamina_pipeline_backup")
         if old_config and old_config != "{}":
             files["_mas_stamina_before_upgrade.json"] = old_config
     return files
@@ -674,7 +691,7 @@ def _fight_task_rows(task: dict) -> list[dict]:
     if task.get("Series") is not None:
         rows.append(
             {
-                "key": "连战次数",
+                "key": "代理倍率",
                 "value": {"0": "AUTO", "-1": "不切换"}.get(
                     str(task["Series"]), str(task["Series"])
                 ),
@@ -810,30 +827,33 @@ def build_backup_file_summary(backup_dir: Path) -> list[dict]:
 def _overlay_value(key: str, value) -> str:
     """侧车字段值转展示文本（枚举词表、账号脱敏、布尔转是否、超长截断）。"""
 
-    if key == "Id":
+    if key == "id":
         return _utils_config_archive.mask_account(
             value
         )  # 账号脱敏展示；侧车原值仍完整保存（恢复需要）
     if isinstance(value, bool):
         return "是" if value else "否"
     enum = {
-        "Base": BASE_SOURCE_LABELS,
-        "Server": _SERVER_LABELS,
-        "Annihilation": _ANNIHILATION_LABELS,
-        "AnnihilationStartWeekday": _WEEKDAY_LABELS,
-        "InfrastMode": _INFRAST_MODE_LABELS,
+        "mode": BASE_SOURCE_LABELS,
+        "server": _SERVER_LABELS,
+        "annihilation": _ANNIHILATION_LABELS,
+        "annihilation_start_weekday": _WEEKDAY_LABELS,
+        "infrast_mode": _INFRAST_MODE_LABELS,
     }.get(key)
     if enum is not None:
-        text = enum.get(str(value), str(value))
-    elif key == "StageMode":
+        lookup = (
+            str(value).lower() if key == "annihilation_start_weekday" else str(value)
+        )
+        text = enum.get(lookup, str(value))
+    elif key == "stage_mode":
         text = "固定" if str(value) == "Fixed" else "计划表"
-    elif key == "SeriesNumb":
+    elif key == "series_numb":
         text = {"0": "AUTO", "-1": "不切换"}.get(str(value), str(value))
-    elif key.startswith("Stage"):
+    elif key.startswith("stage"):
         # 关卡哨兵值（与配置界面同口径）：- = 禁用（下拉原始标签），
         # * = 当前/上次，空 = 不选择，其余为关卡名/计划 UID
         text = {"-": "禁用", "*": "当前/上次", "": "不选择"}.get(str(value), str(value))
-    elif key in ("DepotMaintainPlans", "EventDepotMaintainPlans"):
+    elif key in ("depot_maintain_plans", "event_depot_maintain_plans"):
         # JSON 串存库存保持计划列表，预览只给数量（恢复仍整串写回）
         try:
             plans = json.loads(value) if isinstance(value, str) else value
@@ -844,7 +864,7 @@ def _overlay_value(key: str, value) -> str:
             )
         except Exception:
             text = "已配置"
-    elif key == "CultivateTargets":
+    elif key == "cultivate_targets":
         # JSON 串存养成目标列表，预览只给数量（不臆造目标内容，恢复仍整串写回）
         try:
             targets = json.loads(value) if isinstance(value, str) else value
@@ -870,7 +890,7 @@ def _compose_stage_text(overlay: dict) -> str:
     """
 
     slots: list[str] = []
-    for key in ("Stage", "Stage_1", "Stage_2", "Stage_3"):
+    for key in ("stage", "stage_1", "stage_2", "stage_3"):
         value = overlay.get(key)
         if value is None or str(value) in ("-", ""):
             continue
@@ -895,15 +915,17 @@ def build_overlay_summary(overlay: dict) -> list[dict]:
     部分字段）。
     """
 
+    overlay = _canonical_overlay(overlay)
+
     def _rows(order: tuple[str, ...]) -> list[dict]:
         """按指定顺序将有效配置覆盖项转换为展示行，隐藏不适用于当前模式的字段。"""
         rows: list[dict] = []
         for key in order:
             if key not in overlay or key not in _OVERLAY_FIELD_LABELS:
                 continue
-            if key == "InfrastName" and overlay.get("InfrastMode") != "Custom":
+            if key == "infrast_name" and overlay.get("infrast_mode") != "Custom":
                 continue  # 非自定义模式下基建配置名无意义（虚拟字段回退文案）
-            if key == "Stage":
+            if key == "stage":
                 rows.append({"key": "关卡", "value": _compose_stage_text(overlay)})
                 continue
             value = overlay[key]

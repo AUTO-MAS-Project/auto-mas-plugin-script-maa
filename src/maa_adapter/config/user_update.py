@@ -44,9 +44,9 @@ def resolve_user_config_dir(
     script_config = cast(MaaConfig, script)
     base = read_config_base(user, CONFIG_BASE_SHARED)
     if base == CONFIG_BASE_NATIVE:
-        if script_config.Info.Path is None:
+        if script_config.info.path is None:
             raise ValueError("MAA 路径未配置，请先设置脚本路径")
-        return script_config.Info.Path / "config"
+        return script_config.info.path / "config"
     owner = "Default" if base == CONFIG_BASE_SHARED else str(user.uid)
     return data_path / str(script.uid) / owner / "ConfigFile"
 
@@ -58,28 +58,28 @@ async def prepare_user_update(
     user_config = cast(MaaUserConfig, user)
     guard: Callable[[], None] | None = None
     # 关闭养成接管后，清理上一轮运行留下的提示；判定与运行注入同源。
-    if isinstance(data.get("Task"), dict):
-        task_patch = data["Task"]
-        if task_patch == {"CultivateAllOwned": False}:
+    if isinstance(data.get("task"), dict):
+        task_patch = data["task"]
+        if task_patch == {"cultivate_all_owned": False}:
             return
         # 仅开启托管时立即补入目标；关闭只改开关，不改目标或其他执行设置。
         if (
-            task_patch.get("CultivateAllOwned") is True
-            and not user_config.Task.CultivateAllOwned
+            task_patch.get("cultivate_all_owned") is True
+            and not user_config.task.cultivate_all_owned
         ):
             from auto_mas_core.host.core import Config
 
             from maa_adapter.cultivate.editor import get_cultivate_skland_progression
 
             binding = (
-                user_config.Task.CultivateSklandAccount,
-                user_config.Task.CultivateSklandUid,
+                user_config.task.cultivate_skland_account,
+                user_config.task.cultivate_skland_uid,
             )
             # 不在同一个补丁内换绑：当前已保存角色才是本次注入的账号。
             if any(
-                task_patch.get(key, getattr(user_config.Task, key))
-                != getattr(user_config.Task, key)
-                for key in ("CultivateSklandAccount", "CultivateSklandUid")
+                task_patch.get(key, getattr(user_config.task, key))
+                != getattr(user_config.task, key)
+                for key in ("cultivate_skland_account", "cultivate_skland_uid")
             ):
                 raise ValueError("请先保存森空岛绑定，再开启全部干员培养托管")
             skland = await get_cultivate_skland_progression(
@@ -94,17 +94,17 @@ async def prepare_user_update(
             def finish_owned_update() -> None:
                 """提交前复核森空岛绑定未变化，再按最新账号目标合并已拥有干员的养成目标，避免覆盖等待期间的修改。"""
                 if binding != (
-                    user_config.Task.CultivateSklandAccount,
-                    user_config.Task.CultivateSklandUid,
+                    user_config.task.cultivate_skland_account,
+                    user_config.task.cultivate_skland_uid,
                 ):
                     raise ValueError("森空岛绑定已变更，请重新开启全部干员培养托管")
                 # 写入方持有短保护范围后再读目标，保留同步和等待期间的手工保存。
                 raw_targets = json.loads(
                     task_patch.get(
-                        "CultivateTargets", user_config.Task.CultivateTargets
+                        "cultivate_targets", user_config.task.cultivate_targets
                     )
                 )
-                task_patch["CultivateTargets"] = json.dumps(
+                task_patch["cultivate_targets"] = json.dumps(
                     append_owned_cultivate_targets(
                         raw_targets, catalog=catalog, progressions=skland[0]
                     ),
@@ -113,13 +113,13 @@ async def prepare_user_update(
 
             guard = finish_owned_update
         notice = takeover_notice_patch_value(
-            task_patch.get("IfCultivate", user_config.Task.IfCultivate),
-            task_patch.get("CultivateTargets", user_config.Task.CultivateTargets),
+            task_patch.get("if_cultivate", user_config.task.if_cultivate),
+            task_patch.get("cultivate_targets", user_config.task.cultivate_targets),
         )
         if notice is not None:
-            data.setdefault("Data", {})["CultivateNotice"] = notice
-        if "EventDepotMaintainPlans" in task_patch:
-            rows = json.loads(task_patch["EventDepotMaintainPlans"])
+            data.setdefault("data", {})["cultivate_notice"] = notice
+        if "event_depot_maintain_plans" in task_patch:
+            rows = json.loads(task_patch["event_depot_maintain_plans"])
             if any(
                 isinstance(row, dict)
                 and (row.get("LegacyActivityFirst") or row.get("LegacyIndex"))
@@ -127,7 +127,7 @@ async def prepare_user_update(
             ):
                 from maa_adapter import stages as stage_service
 
-                server = data.get("Info", {}).get("Server", user_config.Info.Server)
+                server = data.get("info", {}).get("server", user_config.info.server)
                 stage_info = await stage_service.get_stage_info("Info", server=server)
                 stages = (
                     stage_info.get("Activity", [])
@@ -141,12 +141,12 @@ async def prepare_user_update(
                     if previous_guard is not None:
                         previous_guard()
                     # 区服在等待期间变化时，不用旧区服数据永久改写序号。
-                    current_server = data.get("Info", {}).get(
-                        "Server", user_config.Info.Server
+                    current_server = data.get("info", {}).get(
+                        "server", user_config.info.server
                     )
-                    task_patch["EventDepotMaintainPlans"] = (
+                    task_patch["event_depot_maintain_plans"] = (
                         migrate_activity_inventory_plans(
-                            task_patch["EventDepotMaintainPlans"],
+                            task_patch["event_depot_maintain_plans"],
                             stages if current_server == server else [],
                         )
                     )

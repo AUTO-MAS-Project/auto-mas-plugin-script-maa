@@ -49,9 +49,9 @@ async def set_infrastructure(script_id: str, user_id: str, jsonFile: str) -> Non
     if infrast_data.get("title", "文件标题") == "文件标题":
         infrast_data["title"] = json_path.stem
 
-    await script.UserData[user_uid].update(
-        type(script.UserData[user_uid]).model_validate(
-            {"Data": {"CustomInfrast": json.dumps(infrast_data, ensure_ascii=False)}}
+    await script.users[user_uid].update(
+        type(script.users[user_uid]).model_validate(
+            {"data": {"custom_infrast": json.dumps(infrast_data, ensure_ascii=False)}}
         ),
         check_visibility=False,
     )
@@ -67,12 +67,12 @@ def _infrast_config_dir(script_id: str, user_id: str) -> Path:
     script_uid = uuid.UUID(script_id)
     user_uid = uuid.UUID(user_id)
     script_config = Config.ScriptConfig[script_uid]
-    if isinstance(script_config, MaaConfig) and user_uid in script_config.UserData:
-        base = read_config_base(script_config.UserData[user_uid])
+    if isinstance(script_config, MaaConfig) and user_uid in script_config.users:
+        base = read_config_base(script_config.users[user_uid])
         if base == CONFIG_BASE_SHARED:
             return Path.cwd() / f"data/{script_id}/Default/ConfigFile"
         if base == CONFIG_BASE_NATIVE:
-            root_path = script_config.Info.Path
+            root_path = script_config.info.path
             if root_path is None:
                 raise ValueError("Path未配置，请检查路径设置")
             return root_path / "config"
@@ -98,12 +98,12 @@ def _infrast_plans(script_id: str, user_id: str) -> tuple[list[dict], str | None
     )
 
     script_config = cast(MaaConfig, Config.ScriptConfig[uuid.UUID(script_id)])
-    user_config = script_config.UserData[uuid.UUID(user_id)]
+    user_config = script_config.users[uuid.UUID(user_id)]
     if (
         read_config_base(user_config) != CONFIG_BASE_NATIVE
-        or user_config.Info.IfQuickConfig
+        or user_config.info.if_quick_config
     ):
-        raw = user_config.Data.CustomInfrast
+        raw = user_config.data.custom_infrast
         plans, problem = load_infrast_plans(raw)
         return plans, problem, infrast_plan_state(raw)
 
@@ -117,7 +117,7 @@ def _infrast_plans(script_id: str, user_id: str) -> tuple[list[dict], str | None
     for task in queue:
         if not isinstance(task, dict) or task.get("TaskType") != "Infrast":
             continue
-        if task.get("Mode") != "Custom":
+        if task.get("mode") != "Custom":
             return [], "MAA 原生配置未启用自定义基建", "empty"
         filename = task.get("Filename")
         if not isinstance(filename, str) or not filename.strip():
@@ -144,8 +144,8 @@ def _infrast_plan_owned_by_mas(script_id: str, user_id: str) -> bool:
     """
 
     script_config = cast(MaaConfig, Config.ScriptConfig[uuid.UUID(script_id)])
-    user_config = script_config.UserData[uuid.UUID(user_id)]
-    return bool(user_config.Info.IfQuickConfig)
+    user_config = script_config.users[uuid.UUID(user_id)]
+    return bool(user_config.info.if_quick_config)
 
 
 async def set_infrast_plan_select(script_id: str, user_id: str, index: int) -> int:
@@ -170,7 +170,7 @@ async def set_infrast_plan_select(script_id: str, user_id: str, index: int) -> i
         raise TypeError(f"托管 {script_id} 不是 MAA 脚本, 无法设置基建班次")
     if index < -1:
         raise ValueError("基建班次索引不能小于 -1")
-    if user_uid not in script_config.UserData:
+    if user_uid not in script_config.users:
         raise ValueError(f"托管 {script_id} 下不存在账号 {user_id}")
 
     # 显式班次要落在 -1..班次数-1 内: MAA 侧只会把越界值静默修正成第一班
@@ -193,9 +193,9 @@ async def set_infrast_plan_select(script_id: str, user_id: str, index: int) -> i
             return -1
         # 无时段表: -1(自动)即从第一班起, 指针只存 0..n-1
         next_index = max(index, 0)
-        await script_config.UserData[user_uid].update(
-            type(script_config.UserData[user_uid]).model_validate(
-                {"Data": {"InfrastPlanIndex": next_index}}
+        await script_config.users[user_uid].update(
+            type(script_config.users[user_uid]).model_validate(
+                {"data": {"infrast_plan_index": next_index}}
             ),
             check_visibility=False,
         )
@@ -244,13 +244,13 @@ async def get_infrast_plan_select(script_id: str, user_id: str) -> int:
     if not isinstance(script_config, MaaConfig):
         return -1
     user_uid = uuid.UUID(user_id)
-    if user_uid not in script_config.UserData:
+    if user_uid not in script_config.users:
         return -1
     if _infrast_plan_owned_by_mas(script_id, user_id):
         plans, problem, state = _infrast_plans(script_id, user_id)
         if problem is not None or state != "rotate":
             return -1
-        return int(script_config.UserData[user_uid].Data.InfrastPlanIndex) % len(plans)
+        return int(script_config.users[user_uid].data.infrast_plan_index) % len(plans)
     config_dir = _infrast_config_dir(script_id, user_id)
     data = read_maa_config(config_dir / "gui.new.json")
     if data is None:
@@ -280,10 +280,10 @@ async def get_user_combox_infrastructure(script_id: str, user_id: str) -> dict:
 
     logger.info("开始获取用户自定义基建排班下拉框信息")
 
-    user_config = script_config.UserData[user_uid]
+    user_config = script_config.users[user_uid]
     plans, problem, state = _infrast_plans(script_id, user_id)
     # 仅自定义模式下不可用才值得提醒; 普通模式空排班表是正常状态
-    if problem is not None and user_config.Task.InfrastMode == "Custom":
+    if problem is not None and user_config.task.infrast_mode == "Custom":
         logger.warning(f"自定义基建排班不可用, 下拉选项按空返回: {problem}")
     data = []
     for i, plan in enumerate(plans):

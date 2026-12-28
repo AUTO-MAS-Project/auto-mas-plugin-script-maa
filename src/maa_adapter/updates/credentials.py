@@ -42,9 +42,9 @@ def resolve_takeover_cdk(cdk: str) -> str:
 
 def resolve_takeover_credentials(config: MaaConfig) -> tuple[bool, str | None]:
     """返回 Mirror 酱路径是否启用及其 CDK；无 CDK 的接管改走 GitHub。"""
-    if not config.Update.TakeoverEnabled:
+    if not config.updates.takeover_enabled:
         return False, None
-    cdk = resolve_takeover_cdk(str(config.Update.MirrorChyanCDK or ""))
+    cdk = resolve_takeover_cdk(str(config.updates.mirror_chyan_cdk or ""))
     return bool(cdk), cdk or None
 
 
@@ -54,9 +54,9 @@ def use_maa_github_update(config: MaaConfig, *, config_dirs: Sequence[Path]) -> 
     按账号要求，MAA 专项、MAS 全局或原生配置存在 CDK 均保留 Mirror 酱路径，
     由专项更新接管开关控制。配置损坏时也不绕过其下载来源选择。
     """
-    if not config.Update.TakeoverEnabled:
+    if not config.updates.takeover_enabled:
         return False
-    if resolve_takeover_cdk(str(config.Update.MirrorChyanCDK or "")):
+    if resolve_takeover_cdk(str(config.updates.mirror_chyan_cdk or "")):
         return False
     # 上游 Update.cs / ConfigurationKeys.cs 定义的原生字段。仅用于执行
     # 「配置 CDK 时不代理下载」策略，不消费凭据语义，也不传给 MAS 下载器。

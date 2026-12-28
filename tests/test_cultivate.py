@@ -3,6 +3,7 @@
 import json
 
 import pytest
+
 from maa_adapter.cultivate.service import DepotCultivateService
 from maa_adapter.cultivate.task_builder import _build_auto_cultivate_task
 from maa_adapter.cultivate.types import (

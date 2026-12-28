@@ -15,7 +15,10 @@
 #   Contact: DLmaster_361@163.com
 
 
+import json
+import os
 import re
+from pathlib import Path
 
 from auto_mas_core.host.core_notify_task_content import (
     prepare_screenshot_images as prepare_screenshot_images,
@@ -130,6 +133,60 @@ def _parse_annihilation_weekly_progress(log: str) -> tuple[int, int] | None:
         return None
     current, total = (int(value) for value in matches[-1])
     return (current, total) if total > 0 else None
+
+
+def _maa_core_log_checkpoint(path: Path) -> tuple[int, int, int] | None:
+    try:
+        status = path.stat()
+    except FileNotFoundError:
+        return (0, 0, 0)
+    except OSError as error:
+        logger.debug(f"无法记录 MAA 核心日志起点: {error}")
+        return None
+    return status.st_dev, status.st_ino, status.st_size
+
+
+def _annihilation_requires_manual_clear(
+    path: Path, checkpoint: tuple[int, int, int]
+) -> bool:
+    """只认本次 Fight 已命中的识别节点，候选节点出现在日志里不代表命中。"""
+    try:
+        with path.open("rb") as stream:
+            device, inode, offset = checkpoint
+            status = os.fstat(stream.fileno())
+            if (device, inode) != (0, 0) and (
+                (status.st_dev, status.st_ino) != (device, inode)
+                or status.st_size < offset
+            ):
+                # 日志换卷或被截断时无法安全区分新旧任务。
+                return False
+            stream.seek(offset)
+            for line in stream:
+                _, marker, payload = line.partition(
+                    b"Assistant::append_callback | SubTaskStart "
+                )
+                if not marker or b"Annihilation@UnableToAgent" not in payload:
+                    continue
+                try:
+                    event = json.loads(payload)
+                except ValueError:
+                    continue
+                if not isinstance(event, dict) or (
+                    event.get("taskchain") != "Fight"
+                    or event.get("subtask") != "ProcessTask"
+                ):
+                    continue
+                details = event.get("details")
+                if isinstance(details, dict) and details.get("task") in (
+                    "Annihilation@UnableToAgent",
+                    "Annihilation@UnableToAgent2",
+                ):
+                    return True
+    except FileNotFoundError:
+        return False
+    except OSError as error:
+        logger.debug(f"无法读取本次 MAA 核心日志: {error}")
+    return False
 
 
 def _has_completed_annihilation_week(log: str) -> bool:

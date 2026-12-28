@@ -5,12 +5,6 @@ import json
 
 import httpx
 import pytest
-from fastapi import FastAPI
-from maa_adapter.config.plan import MaaPlanConfig
-from maa_adapter.config.plugin import MaaPluginConfig
-from maa_adapter.config.user import MaaUserConfig
-from maa_adapter.plugin import Plugin as MaaPlugin
-
 from app.config import config_manager
 from app.config.fields.hints import Select
 from app.core import Plugin
@@ -18,6 +12,12 @@ from app.core.background_tasks import BackgroundTaskRegistry
 from app.plugin.calls import CallGate
 from app.plugin.http import HttpRegistry
 from app.plugin.services import ServiceRegistry
+from fastapi import FastAPI
+
+from maa_adapter.config.plan import MaaPlanConfig
+from maa_adapter.config.plugin import MaaPluginConfig
+from maa_adapter.config.user import MaaUserConfig
+from maa_adapter.plugin import Plugin as MaaPlugin
 
 
 @pytest.mark.asyncio
@@ -86,6 +86,15 @@ async def test_enable_fetches_owned_cache_and_mounts_stage_endpoints(
         )
         assert response.json()["code"] == 200
         assert any(item["value"] == "1-7" for item in response.json()["data"])
+        assert all("open_days" not in row for row in response.json()["data"])
+        localized = await client.post(
+            "/api/plugin/maa_adapter/stages/options",
+            json={"type": "User", "server": "Bilibili", "include_label_hints": True},
+        )
+        labels = {row["value"]: row for row in localized.json()["data"]}
+        assert labels["CE-6"]["open_days"] == [2, 4, 6, 7]
+        assert labels["*"]["open_days"] == []
+        assert "open_days" not in labels["1-7"]
         overview = (await client.post("/api/plugin/maa_adapter/stages/overview")).json()
         assert "YoStarEN" in overview["data"]
         assert requests == [{}]
@@ -105,25 +114,70 @@ def test_account_and_all_plan_stage_fields_declare_plugin_endpoint():
     groups.extend(
         field.annotation
         for name, field in MaaPlanConfig.model_fields.items()
-        if name == "ALL"
-        or name.startswith("Day")
+        if name == "all"
+        or name.startswith("day")
         or name
         in {
-            "Monday",
-            "Tuesday",
-            "Wednesday",
-            "Thursday",
-            "Friday",
-            "Saturday",
-            "Sunday",
+            "monday",
+            "tuesday",
+            "wednesday",
+            "thursday",
+            "friday",
+            "saturday",
+            "sunday",
         }
     )
     for group in groups:
-        for name in ("Stage", "Stage_1", "Stage_2", "Stage_3"):
+        for name in ("stage", "stage_1", "stage_2", "stage_3"):
             marker = next(
                 item
                 for item in group.model_fields[name].metadata
                 if isinstance(item, Select)
             )
             assert marker.endpoint == "/api/plugin/maa_adapter/stages/options"
-        assert group.model_validate({"Stage": "CUSTOM-42"}).Stage == "CUSTOM-42"
+        assert group.model_validate({"stage": "CUSTOM-42"}).stage == "CUSTOM-42"
+
+
+def test_series_numb_keeps_numeric_text_and_sentinels():
+    """账号与共享计划都按上游公开范围存 1~10；11 及以上不许保存。"""
+
+    for value in ("0", "1", "6", "7", "10", "-1"):
+        assert (
+            MaaUserConfig.StageFields.model_validate({"series_numb": value}).series_numb
+            == value
+        )
+        assert (
+            MaaPlanConfig.ALLFields.model_validate({"series_numb": value}).series_numb
+            == value
+        )
+    for invalid in ("11", "-2", "6.5", "", "07"):
+        with pytest.raises(ValueError):
+            MaaUserConfig.StageFields.model_validate({"series_numb": invalid})
+        with pytest.raises(ValueError):
+            MaaPlanConfig.ALLFields.model_validate({"series_numb": invalid})
+
+
+def test_max_series_matches_server_capability():
+    """官服/B 服新倍率表 1~10，外服旧表仍是 1~6。"""
+
+    from maa_adapter.config.fields import max_series
+
+    assert max_series("Official") == 10
+    assert max_series("Bilibili") == 10
+    for server in ("YoStarEN", "YoStarJP", "YoStarKR", "txwy"):
+        assert max_series(server) == 6
+
+
+@pytest.mark.asyncio
+async def test_account_server_and_series_can_be_updated_together():
+    user = MaaUserConfig.model_validate(
+        {"Info": {"Base": "shared", "Server": "Official"}, "Stage": {"SeriesNumb": "7"}}
+    )
+    await user.activate()
+    patch = MaaUserConfig.model_validate(
+        {"Info": {"Server": "YoStarJP"}, "Stage": {"SeriesNumb": "6"}}
+    )
+    async with config_manager.transaction():
+        await user.update(patch)
+    assert user.info.server == "YoStarJP"
+    assert user.stage.series_numb == "6"

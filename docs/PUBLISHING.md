@@ -1,60 +1,38 @@
 # 发布 auto-mas-maa-adapter
 
 本仓库发布名为 `auto-mas-maa-adapter`，Python 导入名和插件 ID 均为 `maa_adapter`。
-当前版本为 `0.1.7`，面向已完成游戏管理插件迁移的 AUTO-MAS 宿主，Python 为 3.12。
+当前开发版面向已完成游戏管理插件迁移的 AUTO-MAS 宿主，Python 为 3.12。
 旧 `automas_script_maa` / `script_maa` 来源适配保留在 Git 历史，不与本包同时构建。
 
-## 首次发布准备
+## 发布准备
 
-1. 准备已完成游戏管理插件迁移的宿主，确认内置 core 满足 `>=5.9.0b1,<6`。
-   市场安装器会向依赖解析器提供当前宿主 core 的本地元数据，并复用宿主 SDK 源码；
-   **通过市场安装不要求先将 core SDK 发布到 PyPI**，也不要删除包的 SDK 依赖。
-   独立使用 pip 安装时才需要额外提供 SDK wheel 或已发布的兼容 SDK。
-   尚未包含本轮插件框架的公开宿主，不能用于验证这个包。
-2. 使用个人 PyPI 账号登录并启用双重验证，在账户 **Publishing** 页面新增 pending publisher：
-   - PyPI project name：`auto-mas-maa-adapter`
-   - Owner：`AUTO-MAS-Project`
-   - Repository name：`AUTO-MAS-MAA-Adapter`
-   - Workflow name：`publish.yml`（文件名，不是工作流显示名称）
-   - Environment name：`pypi`
-
-   这里的 Owner 是 GitHub 仓库所有者；即使使用个人 PyPI 账号，仍填写 `AUTO-MAS-Project`。
-   PyPI 个人账号与 GitHub Owner 不要求同名，组织获批后可再移交 PyPI 项目。
-3. 在 GitHub 仓库 Settings → Environments 创建 `pypi` 环境，允许预期的发布标签。
-   可以设置维护者审核；工作流只给发布任务授予 `id-token: write`。
-4. 确认 Actions 已启用，并将校验通过的迁移代码纳入用于发布的分支。
-   正常分支推送只构建校验，只有 `v*` 标签会上传 PyPI。
-
-Trusted Publishing 使用 GitHub OIDC，不需要在仓库配置 `PYPI_TOKEN`。
-Pending publisher 不会预留包名，只有首次发布成功才创建 PyPI 项目。
+1. 核对 `pyproject.toml` 的 `auto-mas-core` 依赖。CI 从构建后的 wheel 读取并匹配主仓 `sdk/v*` 标签，支持开发版 SDK。市场安装器复用宿主提供的 SDK，独立安装需要提供兼容的 SDK。
+2. 在 [PyPI 项目的可信发布者设置](https://pypi.org/manage/project/auto-mas-maa-adapter/settings/publishing/) 核对 GitHub 仓库和发布环境。
+   - Owner 为 `AUTO-MAS-Project`
+   - Repository 为 `auto-mas-plugin-script-maa`
+   - Workflow 为 `publish.yml`
+   - Environment 为 `pypi`
+3. 确认 GitHub Actions 变量 `PUBLISH_OWNER_ID` 和 `PUBLISH_REPOSITORY_ID` 分别对应组织和仓库的数字 ID。`pypi` 环境仅允许 `v*` 标签部署。上传使用 GitHub OIDC，无需保存 PyPI Token。
 
 ## 构建和发布
 
-本地构建不需要安装宿主运行依赖：
+先按锁文件重建面板，再从仓库根目录构建分发包。
 
 ```powershell
+cd frontend
+npm ci
+npm run typecheck
+npm run build
+npm test
+cd ..
 uv build
-uvx --from twine twine check --strict dist/*
+uvx twine check --strict dist/*
 ```
 
-在仓库根目录的 `CHANGELOG.md` 中按 `## [版本] - 日期` 记录本版用户可见的改动。插件市场通过 PyPI 元数据中的 `Changelog` 链接收录最近五个发行版本的说明。
-
-发布时，`pyproject.toml` 中的版本与标签必须一致。
-`v0.1.0` 已指向第一次失败的发布提交，不能靠重新运行该标签发布修正后的代码。
-修复当前元数据后，下一次发布应先通过插件发布流程推进版本，再创建匹配的新标签；不移动旧标签。
-当前发布版本为 `0.1.7`，确认所选提交包含本轮代码及元数据后执行：
-
-```powershell
-git tag v0.1.7
-git push origin v0.1.7
-```
-
-进入 Actions 的「构建并发布 PyPI 包」，确认构建、元数据校验和发布三个步骤成功。
-不要给旧代码打这个标签，也不要为修复已上传文件重用同一版本号。
-后续版本按本仓库的发布节奏修改版本，再创建对应的新标签。
-
-工作流只上传 wheel 与源码包，不会运行真实 MAA、模拟器或账号任务。
-宿主插件框架已合入 `dev`；发布 CI 只验证可独立执行的分发包构建，运行契约在匹配宿主源码环境验证。
+1. 更新 `pyproject.toml` 的插件版本，在 `CHANGELOG.md` 按 `## [版本] - 日期` 记录改动。已发布的版本和旧标签不可复用。`1.0.0b1` 对应 SDK `5.10.0b2.dev3`，`1.0.0b2` 对应 `5.10.0b2.dev6`。
+2. 合并到 `master` 后手动运行 `publish.yml`。演练在 Windows 安装打包后的 wheel，并在 Windows 和 Linux 严格验收，核对报告的 SDK、提交和 wheel SHA-256。演练不上传或验证 PyPI 授权。
+3. 确认通过后，为已验收的提交创建与插件版本一致的 `v<版本>` 标签。工作流再次构建并验收，通过后发布至 PyPI 并创建附带 wheel 的 GitHub Release。公测版本须在 GitHub 标记为预发布。
+4. 从 PyPI 下载该版本，核对 wheel 和源码包的 SHA-256，并在匹配的宿主中验证安装。预发布包可能不会出现在默认稳定版目录。
 
 ## 通过插件市场安装
 
@@ -69,9 +47,7 @@ git push origin v0.1.7
    若镜像未同步，可暂时选择官方 PyPI，不能把镜像尚未同步误判为发布失败。
 5. 核对关卡选项、配置/查看会话、插件禁用与重新启用；真实自动代理另按账号和模拟器验证流程执行。
 
-wheel 包含 Python 代码、预设 JSON、语言资源、类型标记和许可证。
-`frontend/` 包含在源码分发包，当前仍由宿主前端构建收集，wheel 不动态替换桌面渲染页面。
-因此测试宿主必须已随附匹配的 MAA 编辑界面。
+wheel 包含 Python 代码、面板、预设 JSON、语言资源、类型标记和许可证。源码包另含 `frontend/` 源码和锁文件。
 
 ## 本地运行测试
 
@@ -83,11 +59,11 @@ $env:AUTO_MAS_HOST_SOURCE = "D:/Dev/AUTO-MAS"
 & "$env:AUTO_MAS_HOST_SOURCE/.venv/Scripts/python.exe" -m pytest tests -q
 ```
 
-测试优先导入本仓库 `src/maa_adapter`，进程、网络和设备由测试边界替代。
+本地测试优先导入本仓库 `src/maa_adapter`，进程、网络和设备由测试边界替代。
 SDK 开发、调试和静态检查跟随同版本主程序及 SDK 源码，不单独交付宿主类型桩。
 
 ## 官方参考
 
-- [创建 PyPI Trusted Publisher](https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/)
+- [配置已有 PyPI 项目的可信发布者](https://docs.pypi.org/trusted-publishers/adding-a-publisher/)
 - [通过 Trusted Publishing 发布](https://docs.pypi.org/trusted-publishers/using-a-publisher/)
 - [Python 包构建与发布](https://packaging.python.org/en/latest/tutorials/packaging-projects/)

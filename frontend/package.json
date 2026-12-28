@@ -1,0 +1,25 @@
+{
+  "name": "maa-adapter-panels",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "typecheck": "vue-tsc --noEmit",
+    "test": "npm run test:i18n && npm run test:depot",
+    "test:i18n": "node test/run-i18n.mjs",
+    "test:depot": "node test/run-depot.mjs"
+  },
+  "dependencies": {
+    "pinyin-pro": "^3.29.5",
+    "vue": "^3.5.32"
+  },
+  "devDependencies": {
+    "@ant-design/icons-vue": "^7.0.1",
+    "@vitejs/plugin-vue": "^6.0.5",
+    "ant-design-vue": "^4.2.6",
+    "typescript": "^5.9.3",
+    "vite": "^8.0.0",
+    "vue-tsc": "^3.2.0",
+    "vuedraggable": "^4.1.0"
+  }
+}

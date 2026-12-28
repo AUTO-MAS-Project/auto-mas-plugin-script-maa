@@ -2,14 +2,26 @@ from __future__ import annotations
 
 from copy import deepcopy
 from typing import Annotated, ClassVar, Literal
+from uuid import UUID
 
-from auto_mas_core import ScriptEntry
+from auto_mas_core import (
+    EmulatorEntry,
+    EmulatorExpect,
+    GameBinding,
+    Plugin,
+    ScriptEntry,
+)
 from auto_mas_core.host.config import (
     ConfigCollection,
     ConfigGroup,
-    Virtual,
+    RefDeleteAction,
+    UiVisibility,
     collection,
     encrypted,
+    legacy,
+    ref,
+    ui,
+    ui_visibility,
     virtual_field,
 )
 from auto_mas_core.host.config_types import (
@@ -23,123 +35,206 @@ from pydantic import Field
 from maa_adapter.config.user import MaaUserConfig
 
 
+async def _clear_deleted_emulator(entry: ScriptEntry, _event) -> None:
+    await entry.update(
+        type(entry).model_validate(
+            {"game": {"game_id": "-", "device_id": "-", "unavailable_reason": ""}}
+        ),
+        check_visibility=False,
+    )
+
+
+class MaaGameBinding(GameBinding):
+    game_id: Annotated[
+        UUID | Literal["-"],
+        ref(
+            "games",
+            default="-",
+            entry_types=(EmulatorEntry,),
+            display_field="info.name",
+            on_delete=RefDeleteAction.CUSTOM,
+            on_delete_callback=_clear_deleted_emulator,
+        ),
+    ] = Field(default="-", description="模拟器；- 表示未选择")
+
+
 class MaaConfig(ScriptEntry):
     "MAA配置"
 
+    game: MaaGameBinding = Field(default_factory=MaaGameBinding, description="模拟器")
+
+    @virtual_field("game.expect")
+    def _get_game_expect(self) -> EmulatorExpect:
+        return EmulatorExpect(
+            width=1280,
+            height=720,
+            keep_alive=True,
+            high_frame_rate=False,
+            vertical_sync=False,
+            display_fps=False,
+            auto_rotate=False,
+            vram_strategy=("auto", "perf"),
+        )
+
     related_config: ClassVar = {}
 
-    class InfoFields(ConfigGroup):
-        Name: str = Field(
+    class InfoFields(ScriptEntry.Info):
+        name: Annotated[str, legacy(group="Info", name="Name")] = Field(
             default_factory=lambda: "新 MAA 托管", description="MAA 托管名称"
         )
 
-        Path: FolderPath = Field(default_factory=lambda: None, description="MAA 路径")
+        path: Annotated[FolderPath, legacy(group="Info", name="Path")] = Field(
+            default_factory=lambda: None, description="MAA 路径"
+        )
 
-    Info: InfoFields = Field(default_factory=InfoFields)  # pyright: ignore[reportIncompatibleVariableOverride]
+    info: InfoFields = Field(default_factory=InfoFields)  # pyright: ignore[reportIncompatibleVariableOverride]
 
     class RunFields(ConfigGroup):
-        AnnihilationTimeLimit: Annotated[int, Field(ge=1, le=9999), none_as(1)] = Field(
-            default_factory=lambda: 40,
-            description="剿灭时间限制（分钟）",
-        )
+        task_transition_method: Annotated[
+            Literal["NoAction", "ExitGame", "ExitEmulator"],
+            ui(span=8),
+            legacy(group="Run", name="TaskTransitionMethod"),
+        ] = Field(default_factory=lambda: "ExitEmulator", description="任务切换方式")
 
-        GameUpdateTimeLimit: Annotated[int, Field(ge=1, le=9999), none_as(1)] = Field(
-            default_factory=lambda: 60,
-            description="游戏更新时间限制（分钟）",
-        )
+        proxy_times_limit: Annotated[
+            int,
+            Field(ge=0, le=9999),
+            none_as(0),
+            ui(span=8),
+            legacy(group="Run", name="ProxyTimesLimit"),
+        ] = Field(default_factory=lambda: 0, description="代理次数限制")
 
-        HardTimeLimit: Annotated[int, Field(ge=1, le=9999), none_as(1)] = Field(
+        hard_time_limit: Annotated[
+            int,
+            Field(ge=1, le=9999),
+            none_as(1),
+            ui(span=8),
+            legacy(group="Run", name="HardTimeLimit"),
+        ] = Field(
             default_factory=lambda: 120,
             description="单账号运行总时限（分钟），包含等待和全部重试",
         )
 
-        IfAutoInstallGameApk: bool = Field(
-            default_factory=lambda: False,
-            description="是否允许自动下载并安装游戏安装包（仅官服）",
+        annihilation_time_limit: Annotated[
+            int,
+            Field(ge=1, le=9999),
+            none_as(1),
+            ui(span=8),
+            legacy(group="Run", name="AnnihilationTimeLimit"),
+        ] = Field(
+            default_factory=lambda: 40,
+            description="剿灭时间限制（分钟）",
         )
 
-        IfCheckGameUpdate: bool = Field(
-            default_factory=lambda: False, description="是否在启动 MAA 前检查游戏更新"
-        )
-
-        ProxyTimesLimit: Annotated[int, Field(ge=0, le=9999), none_as(0)] = Field(
-            default_factory=lambda: 0, description="代理次数限制"
-        )
-
-        RoutineTimeLimit: Annotated[int, Field(ge=1, le=9999), none_as(1)] = Field(
+        routine_time_limit: Annotated[
+            int,
+            Field(ge=1, le=9999),
+            none_as(1),
+            ui(span=8),
+            legacy(group="Run", name="RoutineTimeLimit"),
+        ] = Field(
             default_factory=lambda: 10,
             description="日常时间限制（分钟）",
         )
 
-        RunTimesLimit: Annotated[int, Field(ge=1, le=9999), none_as(1)] = Field(
-            default_factory=lambda: 3, description="运行次数限制"
+        run_times_limit: Annotated[
+            int,
+            Field(ge=1, le=9999),
+            none_as(1),
+            ui(span=8),
+            legacy(group="Run", name="RunTimesLimit"),
+        ] = Field(default_factory=lambda: 3, description="运行次数限制")
+
+        failure_replay_enabled: Annotated[bool, ui(span=8)] = Field(
+            default=False, description="OBS 失败回放"
         )
 
-        TaskTransitionMethod: Literal["NoAction", "ExitGame", "ExitEmulator"] = Field(
-            default_factory=lambda: "ExitEmulator", description="任务切换方式"
+        if_check_game_update: Annotated[
+            bool, legacy(group="Run", name="IfCheckGameUpdate")
+        ] = Field(
+            default_factory=lambda: False, description="是否在启动 MAA 前检查游戏更新"
         )
 
-    Run: RunFields = Field(default_factory=RunFields)
+        if_auto_install_game_apk: Annotated[
+            bool, legacy(group="Run", name="IfAutoInstallGameApk")
+        ] = Field(
+            default_factory=lambda: False,
+            description="是否允许自动下载并安装游戏安装包（仅官服）",
+        )
+
+        game_update_time_limit: Annotated[
+            int,
+            Field(ge=1, le=9999),
+            none_as(1),
+            legacy(group="Run", name="GameUpdateTimeLimit"),
+        ] = Field(
+            default_factory=lambda: 60,
+            description="游戏更新时间限制（分钟）",
+        )
+
+    run: RunFields = Field(default_factory=RunFields)
+
+    @ui_visibility("run.failure_replay_enabled")
+    def _failure_replay_visibility(self) -> UiVisibility:
+        return (
+            UiVisibility.SHOW
+            if Plugin.services.get("obs.save_replay") is not None
+            else UiVisibility.HIDE
+        )
 
     class UpdateFields(ConfigGroup):
-        PackageMode: Literal["full", "incremental"] = Field(
+        package_mode: Annotated[
+            Literal["full", "incremental"], legacy(group="Update", name="PackageMode")
+        ] = Field(
             default="full",
             description="更新方式：全量或优先增量；增量依赖完整且匹配的基线，必要时回退全量。",
         )
-        TakeoverMigrationVersion: Annotated[int, Field(ge=0, le=1)] = Field(
-            default=1, description="更新接管一次性迁移版本"
-        )
+        takeover_migration_version: Annotated[
+            int,
+            Field(ge=0, le=1),
+            ui(visibility=UiVisibility.HIDE),
+            legacy(group="Update", name="TakeoverMigrationVersion"),
+        ] = Field(default=1, description="更新接管一次性迁移版本")
 
-        MirrorChyanCDK: Annotated[str, encrypted()] = Field(
+        mirror_chyan_cdk: Annotated[
+            str, encrypted(), legacy(group="Update", name="MirrorChyanCDK")
+        ] = Field(
             default_factory=lambda: "",
             description="本托管的 Mirror 酱 CDK（加密存储，留空回退 MAS 全局配置）",
         )
-        TakeoverEnabled: bool = Field(
+        takeover_enabled: Annotated[
+            bool, legacy(group="Update", name="TakeoverEnabled")
+        ] = Field(
             default_factory=lambda: False,
             description="是否接管 MAA 本体与资源更新（关=完全由 MAA 自行处理）",
         )
-        Channel: Literal["stable", "beta"] = Field(
+        channel: Annotated[
+            Literal["stable", "beta"], legacy(group="Update", name="Channel")
+        ] = Field(
             default_factory=lambda: "stable", description="MAA 更新通道：正式版或公测版"
         )
-        ChannelMigrationVersion: Annotated[int, Field(ge=0, le=1)] = Field(
-            default=1, description="更新通道一次性迁移版本"
-        )
+        channel_migration_version: Annotated[
+            int,
+            Field(ge=0, le=1),
+            ui(visibility=UiVisibility.HIDE),
+            legacy(group="Update", name="ChannelMigrationVersion"),
+        ] = Field(default=1, description="更新通道一次性迁移版本")
 
-    Update: UpdateFields = Field(default_factory=UpdateFields)
+    updates: UpdateFields = Field(default_factory=UpdateFields)
     # collection 在运行时将类型域限定为 MaaUserConfig；可变泛型的继承检查不表达该约束。
-    users: ConfigCollection[MaaUserConfig] = collection(MaaUserConfig)  # pyright: ignore[reportIncompatibleVariableOverride]
+    users: Annotated[
+        ConfigCollection[MaaUserConfig], legacy(group="", name="UserData")
+    ] = collection(MaaUserConfig)  # pyright: ignore[reportIncompatibleVariableOverride]
 
     @classmethod
     def normalize_payload(cls, data):
-        """复制托管配置输入并兼容原有账号集合字段，保持插件配置读写结构一致。"""
+        """统一历史账号类型标签，集合名由 legacy 处理。"""
         data = deepcopy(data)
-        if data and "SubConfigsInfo" in data:
-            subconfigs = data["SubConfigsInfo"]
-            if "UserData" in subconfigs:
-                subconfigs["users"] = subconfigs.pop("UserData")
-        if data and "UserData" in data:
-            data["users"] = data.pop("UserData")
-        if data and "users" in data:
-            for item in data["users"].get("order", []):
-                if item.get("type") == "MaaPluginUserConfig":
-                    item["type"] = "MaaUserConfig"
+        users = data.get("users", data.get("UserData", {}))
+        for item in users.get("order", []):
+            if item.get("type") == "MaaPluginUserConfig":
+                item["type"] = "MaaUserConfig"
         return data
-
-    class Metadata(ScriptEntry.Info):
-        # 来源兼容字段改为虚拟读取；Virtual 的冷态 None 与父类可写字段类型不同。
-        name: Virtual[str] = None  # pyright: ignore[reportIncompatibleVariableOverride]
-
-    info: Metadata = Field(default_factory=Metadata)  # pyright: ignore[reportIncompatibleVariableOverride]
-
-    @property
-    def UserData(self):
-        """将插件 users 集合暴露为来源专项使用的 UserData 入口。"""
-        return self.users
-
-    @virtual_field("info.name")
-    def plugin_name(self):
-        """将来源托管名称字段提供给插件脚本基类使用。"""
-        return self.Info.Name
 
     async def _activate_from_payload(self, payload, *, regenerate_uuids=False):
         """将兼容后的账号集合结构交给配置框架，激活脚本节点及用户集合。"""

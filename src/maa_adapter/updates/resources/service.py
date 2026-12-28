@@ -68,7 +68,7 @@ import shutil
 import time
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import cast
 
@@ -121,11 +121,13 @@ _STAGE_DIR = _WORK_DIR / "stage"
 _STAGE_ZIP = _WORK_DIR / "package.zip"
 _MANIFEST_FILE = _WORK_DIR / "manifest.json"
 _STATE_FILE = _WORK_DIR / "state.json"
-_LOCK_FILE = (
-    Path(os.environ.get("LOCALAPPDATA", str(Path.home())))
-    / "AUTO-MAS"
-    / "maa_resource_sync.lock"
-)
+
+
+def _lock_file() -> Path:
+    """实际使用锁时读取用户目录，插件发现阶段不访问用户环境。"""
+    local_app_data = os.environ.get("LOCALAPPDATA")
+    root = Path(local_app_data) if local_app_data else Path.home()
+    return root / "AUTO-MAS" / "maa_resource_sync.lock"
 
 
 class _QueryError(RuntimeError):
@@ -143,7 +145,7 @@ class _DownloadError(RuntimeError):
 
 def _parse_clock(raw: str) -> datetime:
     """按资源版本约定格式解析更新时间，并明确赋予 UTC 时区。"""
-    return datetime.strptime(raw, _CLOCK_FORMAT).replace(tzinfo=timezone.utc)
+    return datetime.strptime(raw, _CLOCK_FORMAT).replace(tzinfo=UTC)
 
 
 def _format_clock(value: datetime) -> str:
@@ -248,7 +250,7 @@ def _snapshot_maa_configs() -> list[tuple[str, bool]]:
                 enabled, _ = resolve_takeover_credentials(config)
                 if not enabled:
                     continue
-                raw = str(config.Info.Path or "")
+                raw = str(config.info.path or "")
                 if raw:
                     result.append((raw, bool(config.is_locked)))
         return result
@@ -594,11 +596,11 @@ async def _refresh_stage(
 class _MachineLock:
     def __init__(self, *, lock_file: Path | None = None) -> None:
         """绑定资源更新锁文件，初始化文件句柄和跨进程争用标记。"""
-        self._lock_file = lock_file or _LOCK_FILE
+        self._lock_file = lock_file or _lock_file()
         self._fh = None
         self.contended = False
 
-    def __enter__(self) -> "_MachineLock | None":
+    def __enter__(self) -> _MachineLock | None:
         """尝试取得锁文件的非阻塞系统锁，成功返回锁实例，竞争失败时释放句柄并返回空值。"""
         self.contended = False
         try:
@@ -652,7 +654,7 @@ def _resource_access_lock(install: Path) -> _MachineLock:
     """按规范化安装路径派生锁文件，隔离不同安装的资源访问并协调同一安装的跨进程写入。"""
     key = hashlib.sha256(_path_key(install).encode("utf-8")).hexdigest()
     return _MachineLock(
-        lock_file=_LOCK_FILE.with_name(f"maa_resource_access_{key}.lock")
+        lock_file=_lock_file().with_name(f"maa_resource_access_{key}.lock")
     )
 
 
@@ -816,7 +818,7 @@ async def _query_resource_version(
     state: dict[str, object],
 ) -> datetime | None:
     """免费查询版本并更新查询状态；地板或退避命中时不查询。"""
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     last_query = parse_iso(state.get("last_query_at"))
     if backoff_active(state, "query_fail_until", now) or (
         last_query is not None and now - last_query < timedelta(seconds=_QUERY_FLOOR)
@@ -827,12 +829,12 @@ async def _query_resource_version(
     current = _format_clock(stage_target or min(clocks.values()))
     try:
         target = await _fetch_latest_version(current)
-        state["last_query_at"] = datetime.now(timezone.utc).isoformat()
+        state["last_query_at"] = datetime.now(UTC).isoformat()
         _utils_io.write_file(_STATE_FILE, state)
         return target
     except _QueryError as e:
         state["query_fail_until"] = (
-            datetime.now(timezone.utc) + timedelta(seconds=_RETRY_INTERVAL)
+            datetime.now(UTC) + timedelta(seconds=_RETRY_INTERVAL)
         ).isoformat()
         _utils_io.write_file(_STATE_FILE, state)
         logger.warning(f"MAA 资源更新: 版本查询失败（1 小时内不再尝试）: {e}")
@@ -857,7 +859,7 @@ async def _refresh_resource_stage(
         or _stage_reusable(stage, target)
     ):
         return stage
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     credential_key = hashlib.sha256(cdk.encode("utf-8")).hexdigest()[:16]
     attempt_field = f"last_download_attempt_at/{credential_key}"
     version_field = f"last_download_attempt_version/{credential_key}"
@@ -885,7 +887,7 @@ async def _refresh_resource_stage(
         if base_clock is None and incremental:
             await _report(progress, "没有可信资源增量基线，回退全量资源包…")
         url, actual, delta = await _request_resource_package(cdk, base_clock=base_clock)
-        attempt_stamp = datetime.now(timezone.utc).isoformat()
+        attempt_stamp = datetime.now(UTC).isoformat()
         attempt_version = max(target, actual or target).isoformat()
         state[attempt_field] = attempt_stamp
         state[version_field] = attempt_version
@@ -923,7 +925,7 @@ async def _refresh_resource_stage(
         raise
     except _DownloadError as e:
         state[failure_field] = (
-            datetime.now(timezone.utc) + timedelta(seconds=_RETRY_INTERVAL)
+            datetime.now(UTC) + timedelta(seconds=_RETRY_INTERVAL)
         ).isoformat()
         _utils_io.write_file(_STATE_FILE, state)
         logger.warning(f"MAA 资源更新: 取包失败（退避 1 小时，仍受每日限额约束）: {e}")
@@ -1332,7 +1334,7 @@ async def check_resource_download(
         return []
     # 只读遵守实际准备的凭据额度，避免共享缓存缺失时由 L2 提前消耗下载次数。
     state = load_state(_STATE_FILE)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     credential_key = hashlib.sha256(cdk.encode("utf-8")).hexdigest()[:16]
     previous = parse_iso(state.get(f"last_download_attempt_version/{credential_key}"))
     if backoff_active(state, f"download_fail_until/{credential_key}", now) or (

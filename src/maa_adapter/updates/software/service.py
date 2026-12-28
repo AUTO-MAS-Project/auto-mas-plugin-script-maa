@@ -70,7 +70,7 @@ import os
 import re
 import sys
 from collections.abc import Sequence
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import NamedTuple
 
@@ -433,7 +433,7 @@ def _store_verified_cache(
             "package_type": latest.package_type,
             "base_version": latest.base_version,
             "source": "mirrorchyan",
-            "downloaded_at": datetime.now(timezone.utc).isoformat(),
+            "downloaded_at": datetime.now(UTC).isoformat(),
         },
         sha256,
     )
@@ -490,7 +490,7 @@ async def _ensure_cache(latest: _Latest, channel: str, arch: str) -> None:
         async with _state_lock:
             state = load_state(_STATE_FILE)
             state[f"download_fail_until/{key}"] = (
-                datetime.now(timezone.utc) + timedelta(seconds=_RETRY_INTERVAL)
+                datetime.now(UTC) + timedelta(seconds=_RETRY_INTERVAL)
             ).isoformat()
             _utils_io.write_file(_STATE_FILE, state)
         logger.warning(f"MAA 本体更新: 取包失败（退避 1 小时，仍受每日限额约束）: {e}")
@@ -566,7 +566,7 @@ async def _precheck_flow(
             async with _state_lock:
                 state = load_state(_STATE_FILE)
                 state[f"query_fail_until/{_query_key(arch, channel, cdk)}"] = (
-                    datetime.now(timezone.utc) + timedelta(seconds=_RETRY_INTERVAL)
+                    datetime.now(UTC) + timedelta(seconds=_RETRY_INTERVAL)
                 ).isoformat()
                 _utils_io.write_file(_STATE_FILE, state)
             logger.warning(
@@ -623,7 +623,7 @@ async def _precheck_inner(
     version_field = f"last_download_attempt_version/{key}"
     async with _state_lock:
         state = load_state(_STATE_FILE)
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         if backoff_active(
             state, f"query_fail_until/{query_key}", now
         ) or backoff_active(state, f"download_fail_until/{key}", now):
@@ -643,7 +643,7 @@ async def _precheck_inner(
         channel=channel, arch=arch, cdk=cdk, current_version=baseline
     )
     actual = parse_version(latest.version)
-    attempt_stamp = datetime.now(timezone.utc).isoformat()
+    attempt_stamp = datetime.now(UTC).isoformat()
     attempt_version = (
         latest.version
         if actual is not None and compare_versions(actual, target) > 0
@@ -694,7 +694,7 @@ async def prefetch_maa_software_update(maa_root: Path, config: MaaConfig) -> Non
     """由队列拥有生命周期的只下载入口，不创建专项后台任务。"""
     enabled, cdk = resolve_takeover_credentials(config)
     release = read_installed_release(maa_root)
-    channel = config.Update.Channel
+    channel = config.updates.channel
     if enabled and cdk is not None and release is not None and channel is not None:
         await _precheck_flow(
             maa_root,
@@ -702,7 +702,7 @@ async def prefetch_maa_software_update(maa_root: Path, config: MaaConfig) -> Non
             release[1],
             cdk,
             prefetch=True,
-            incremental=config.Update.PackageMode == "incremental",
+            incremental=config.updates.package_mode == "incremental",
         )
 
 
@@ -732,7 +732,7 @@ def start_maa_software_update_precheck(
         if release is None:
             return
         version_text, arch = release
-        channel = config.Update.Channel
+        channel = config.updates.channel
         if channel is None:
             logger.info(
                 f"MAA 本体更新: 无法识别更新通道（版本={version_text!r}，配置未表达），跳过"
@@ -748,7 +748,7 @@ def start_maa_software_update_precheck(
                 channel,
                 arch,
                 cdk,
-                incremental=config.Update.PackageMode == "incremental",
+                incremental=config.updates.package_mode == "incremental",
             ),
             name=f"maa-software-update-{key}",
         )
@@ -782,7 +782,7 @@ async def prepare_maa_software_update(
         if release is None:
             return
         version_text, arch = release
-        channel = config.Update.Channel
+        channel = config.updates.channel
         if channel is None:
             return
         key = (_path_key(maa_root), _cache_key(arch, channel))
@@ -791,7 +791,7 @@ async def prepare_maa_software_update(
             arch,
             channel,
             base_version=version_text
-            if config.Update.PackageMode == "incremental"
+            if config.updates.package_mode == "incremental"
             else "",
         )
         task = _precheck_tasks.get(key)
@@ -885,7 +885,7 @@ async def has_cached_maa_software_update(
     if release is None:
         return False
     version, arch = release
-    channel = config.Update.Channel
+    channel = config.updates.channel
     if channel is None:
         return False
     lock = _cache_locks.setdefault(_cache_key(arch, channel), asyncio.Lock())
@@ -896,7 +896,9 @@ async def has_cached_maa_software_update(
             "win",
             arch,
             channel,
-            base_version=version if config.Update.PackageMode == "incremental" else "",
+            base_version=version
+            if config.updates.package_mode == "incremental"
+            else "",
         )
         manifest = load_cache_manifest(cache_dir)
         current = parse_version(version)
@@ -921,7 +923,7 @@ async def prepare_maa_software_before_run(
     if release is None:
         raise RuntimeError("无法确认 MAA 安装版本，请先在 MAA 内完成修复")
     current, arch = release
-    channel = config.Update.Channel
+    channel = config.updates.channel
     if channel is None:
         raise RuntimeError("无法确认 MAA 更新通道，请检查 MAA 更新设置")
     # 免费查询先确认是否需要更新，避免每次运行都申请带 CDK 的临时地址。
@@ -945,7 +947,7 @@ async def prepare_maa_software_before_run(
             arch=arch,
             cdk=cdk,
             target_version=latest_version,
-            incremental=config.Update.PackageMode == "incremental",
+            incremental=config.updates.package_mode == "incremental",
         )
         if prepared_version is None:
             raise RuntimeError("MAA 更新版本尚未确认，请检查网络后重试")
@@ -968,13 +970,13 @@ async def prepare_maa_software_before_run(
     return registered_version
 
 
-async def cancel_maa_software_update_precheck(maa_root: Path) -> None:
-    """停止安装对应的预下载，并等文件写入清理结束。"""
-    install_key = _path_key(maa_root)
+async def cancel_maa_software_update_precheck(maa_root: Path | None) -> None:
+    """等待对应安装的预下载清理结束。插件退出时传入 None 停止所有预下载。"""
+    install_key = _path_key(maa_root) if maa_root is not None else None
     tasks = [
         _precheck_tasks.pop(key)
         for key in list(_precheck_tasks)
-        if key[0] == install_key
+        if install_key is None or key[0] == install_key
     ]
     for task in tasks:
         task.cancel()
@@ -987,14 +989,14 @@ async def check_software_download(root: Path, config: MaaConfig) -> list:
 
     enabled, cdk = resolve_takeover_credentials(config)
     release = read_installed_release(root)
-    if not enabled or cdk is None or release is None or config.Update.Channel is None:
+    if not enabled or cdk is None or release is None or config.updates.channel is None:
         return []
     latest = await _fetch_latest(
-        config.Update.Channel,
+        config.updates.channel,
         release[1],
         cdk,
         current_version=release[0]
-        if config.Update.PackageMode == "incremental"
+        if config.updates.package_mode == "incremental"
         else "",
     )
     target, current = parse_version(latest.version), parse_version(release[0])
@@ -1005,7 +1007,7 @@ async def check_software_download(root: Path, config: MaaConfig) -> list:
     cache_dir = software_cache_dir(
         os_name="win",
         arch=release[1],
-        channel=config.Update.Channel,
+        channel=config.updates.channel,
         base_version=latest.base_version,
     )
     manifest = load_cache_manifest(cache_dir)
@@ -1018,14 +1020,14 @@ async def check_software_download(root: Path, config: MaaConfig) -> list:
     ):
         return []
     # 与实际准备读取同一份持久化额度；L2 不应绕过退避或当日取包限制先启动传输。
-    baseline = release[0] if config.Update.PackageMode == "incremental" else ""
-    key = _cache_key(release[1], config.Update.Channel) + (
+    baseline = release[0] if config.updates.package_mode == "incremental" else ""
+    key = _cache_key(release[1], config.updates.channel) + (
         "/" + hashlib.sha256(baseline.encode()).hexdigest()[:16] if baseline else ""
     )
-    query_key = _query_key(release[1], config.Update.Channel, cdk)
+    query_key = _query_key(release[1], config.updates.channel, cdk)
     async with _state_lock:
         state = load_state(_STATE_FILE)
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         if backoff_active(
             state, f"query_fail_until/{query_key}", now
         ) or backoff_active(state, f"download_fail_until/{key}", now):
@@ -1042,7 +1044,7 @@ async def check_software_download(root: Path, config: MaaConfig) -> list:
     return [
         DownloadRequest(
             url=latest.url,
-            key=_download_key(latest, config.Update.Channel, release[1]),
+            key=_download_key(latest, config.updates.channel, release[1]),
             rid=latest.version,
             downloader="builtin",
         )

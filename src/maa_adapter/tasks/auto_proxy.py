@@ -13,6 +13,8 @@
 #   You should have received a copy of the GNU Affero General Public License
 #   along with AUTO-MAS. If not, see <https://www.gnu.org/licenses/>.
 #   Contact: DLmaster_361@163.com
+
+
 import asyncio
 import json
 import re
@@ -20,21 +22,20 @@ import shutil
 import time
 import uuid
 from copy import deepcopy
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import cast
+from typing import Literal, Protocol, cast
 
-from auto_mas_core import AutoProxyWorker, TaskMode
+from auto_mas_core import AutoProxyWorker, History, Plugin, TaskMode
 from auto_mas_core.devices.task import game_device_id
 from auto_mas_core.host.core import Config, Notify, Publisher
-from auto_mas_core.host.core_history import aggregate_data
+from auto_mas_core.host.core_history import HistorySaveError, aggregate_data
 from auto_mas_core.host.core_notify_task_content import (
     prepare_screenshot_images as prepare_screenshot_images,
 )
 from auto_mas_core.host.core_notify_task_content import (
     screenshot_entries as screenshot_entries,
 )
-from auto_mas_core.host.core_ws import protocol
 from auto_mas_core.host.models_emulator import DeviceInfo
 from auto_mas_core.host.models_notification import LocalNotice, NotificationImage
 from auto_mas_core.host.models_schema import (
@@ -67,6 +68,7 @@ from auto_mas_core.host.utils import io as _utils_io
 
 from maa_adapter import notifications as _format_maa
 from maa_adapter import stages as stage_service
+from maa_adapter.config.fields import max_series
 from maa_adapter.config.plan import MaaPlanConfig
 from maa_adapter.constants import (
     _MAA_CULTIVATE_TASK_NAME,
@@ -74,6 +76,7 @@ from maa_adapter.constants import (
     MAA_MODE_TIME_LIMIT_BOOK,
     MAA_RUN_MOOD_BOOK,
     MAA_STAGE_KEY,
+    MAA_TASK_ENABLED_FIELDS,
     MAA_TASKS,
     MAA_TASKS_ZH,
     game_now,
@@ -115,23 +118,21 @@ from maa_adapter.cultivate.task_builder import (
 from maa_adapter.logs import statistics as log_statistics
 from maa_adapter.logs.parsing import (
     _MAA_SANITY_TASK_NAMES,
+    _annihilation_requires_manual_clear,
     _failed_maa_sanity_tasks,
     _failed_maa_task_names,
     _has_completed_annihilation_week,
     _has_completed_sanity_task,
     _has_maa_task_failure,
+    _maa_core_log_checkpoint,
     _parse_annihilation_weekly_progress,
     _should_retry_maa,
 )
 from maa_adapter.logs.screenshot import capture_current_image, collect_maa_failure_image
 from maa_adapter.native.avd import (
-    MODAVD_EXTRAS_LIBRARY,
     build_maa_connect_settings,
-    ensure_mumu_shim,
-    maa_supports_native_modavd,
-    modavd_extras_library,
+    require_native_modavd,
     screencap_fallback_status,
-    use_native_modavd,
 )
 from maa_adapter.native.backup import (
     archive_mas_runtime_backup,
@@ -183,6 +184,9 @@ from maa_adapter.tasks.policy import (
     _current_month_marker,
     _current_week_marker,
     _should_run_annihilation,
+    cultivate_ran,
+    run_counts_as_proxy,
+    sanity_ran,
 )
 from maa_adapter.updates.software.package import (
     read_pending_update,
@@ -197,6 +201,35 @@ from maa_adapter.updates.software.service import (
 logger = get_logger("MAA")
 
 
+class _Replay(Protocol):
+    @property
+    def path(self) -> Path: ...
+
+    @property
+    def archive_mode(self) -> Literal["copy", "move"]: ...
+
+
+async def _failure_replay() -> HistoryAttachmentInput | None:
+    """在停止进程前取当前服务，故障只影响本次视频。"""
+    try:
+        save = Plugin.services.get("obs.save_replay")
+        if save is None:
+            return None
+        async with asyncio.timeout(120):
+            replay: _Replay | None = await save()
+        if replay is not None:
+            return HistoryAttachmentInput(
+                path=replay.path,
+                kind="video",
+                role="failure_replay",
+                display_name="失败回放",
+                archive_mode=replay.archive_mode,
+            )
+    except Exception as error:  # noqa: BLE001 - 可选插件的异常不能中断账号收尾
+        logger.warning(f"失败回放不可用，继续保存历史（{type(error).__name__}）")
+    return None
+
+
 class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
     """自动代理模式"""
 
@@ -209,6 +242,7 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
     _cultivate_round_paused: bool = True
     _cultivate_execution_targets: tuple[OperatorTarget, ...] = ()
     _cultivate_progress_synced: bool = False
+    _cultivate_local_fallback: bool = False
     # 完成活动阶段后，其他任务重试不能重新领取该阶段药石额度。
     _event_depot_completed: bool = False
     # 普通库存重试时仍下发目标，已执行过的阶段不再领取药石额度。
@@ -216,16 +250,17 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
 
     mode = TaskMode.AUTO_PROXY
 
-    def __init__(self, expander, user, config):
+    def __init__(self, expander, user, config, *, device=None):
         """绑定托管、账号、模拟器与历史能力，初始化自动代理的失败截图及养成记录状态。"""
-        super().__init__(expander, user, config)
+        super().__init__(expander, user, config, device=device)
         from auto_mas_core.host.services import capture_adb
 
         self.script_config = expander.script_config
         self.accounts = expander.script_config.users
         self.capture_adb = capture_adb
-        self.history = expander.history
-        self.game_update_result = expander.game_update_results.get(config.Info.Server)
+        self.game_update_result = None
+        self._attempt_started = False
+        self._replay: asyncio.Task[HistoryAttachmentInput | None] | None = None
         self._failure_capture = FailureCapture(stopped=lambda: self.stopped_manually)
         self.cur_user_item = self.user_info
         self.cur_user_uid = uuid.UUID(self.user_info.info.user_id)
@@ -242,6 +277,16 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
         self._failed_sanity_tasks: set[str] = set()
         self._failed_extra_tasks: set[str] = set()
         self._non_sanity_retry = False
+        # 本轮理智任务因代理倍率超出区服上限被跳过：其他任务照常跑，但这一轮
+        # 不能算作完成代理，否则结算会加次数、扣剩余天数。
+        self._series_over_limit_skipped = False
+        # 本轮是否真的下发了养成材料刷取任务（自带刷取计划，不依赖库存保持开关）。
+        # 与库存保持任务同名，用它区分完成信号来自哪一边。
+        self._cultivate_farming_injected = False
+        # 该刷取任务是否在 MAA 日志里出现了完成信号。入队不代表跑完：任务可能
+        # 因库存缓存覆写失败被禁用，或中途失败，都不该算作本轮消耗过理智。
+        # 一旦确认就留到本阶段结束，后续补跑非体力任务不再下发也不会被清掉。
+        self._cultivate_farming_completed = False
         # 无时段排班表本轮注入的班次：同一账号的多次重试都注入这一个值，
         # 基建换班完成后只把账号配置里的指针推进一次
         self._infrast_plan_index: int | None = None
@@ -270,11 +315,13 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
 
     async def prepare(self):
         """准备进程管理、日志观察、账号执行状态和 MAA 运行路径，装配本次自动代理所需上下文。"""
+        if self.emulator is None:
+            raise ValueError("未完成模拟器配置，请在托管设置中选择模拟器和实例")
         self.maa_process_manager = ProcessManager()
         # 本轮打开的模拟器信息；收尾补截失败画面时取 adb 地址用
         self.emulator_info: DeviceInfo | None = None
-        # 失败尝试在关模拟器前补截的现场画面；收尾组装通知时消费
-        self._failure_shot: Path | None = None
+        # 每次尝试都有独立日志，重试不能覆盖前一次的失败画面。
+        self._failure_shots: dict[uuid.UUID, Path] = {}
         # 本账号的失败画面资源（标签+图片），manager 汇总「代理结果」时收集
         self.report_image_pairs: list[tuple[str, NotificationImage]] = []
         self.maa_log_monitor = LogMonitor(
@@ -295,7 +342,7 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
         ):
             self.pending_res_version = self.game_update_result.resource_version
             self.if_game_hot_update = (
-                self.pending_res_version != self.cur_user_config.Data.LastResVersion
+                self.pending_res_version != self.cur_user_config.data.last_res_version
             )
         self._maa_config_baseline: dict[str, dict] | None = None
         # 养成采集：本轮是否采到过识别数据（每类以最后一次标记为准覆盖档案，
@@ -310,7 +357,7 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
         # 已提示过的「找不到原生任务」：重试轮每次都重新合成队列，同一条只提示一次
         self._missing_task_source_warned: set[str] = set()
 
-        maa_root_path = self.script_config.Info.Path
+        maa_root_path = self.script_config.info.path
         if maa_root_path is None:
             raise ValueError("Path未配置，请检查路径设置")
         self.maa_root_path = maa_root_path
@@ -319,17 +366,17 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
         self.maa_exe_path = maa_root_path / "MAA.exe"
         self.maa_tasks_path = maa_root_path / "resource/tasks/tasks.json"
 
-        quick_config = self.cur_user_config.Info.IfQuickConfig
+        quick_config = self.cur_user_config.info.if_quick_config
         self.run_book = {
             "GreenTicketStore": not quick_config
-            or not self.cur_user_config.Task.IfGreenTicketStore,
+            or not self.cur_user_config.task.if_green_ticket_store,
             "Annihilation": not quick_config
-            or self.cur_user_config.Task.Annihilation == "Close",
+            or self.cur_user_config.task.annihilation == "Close",
             "Routine": False,
         }
 
         if not self.run_book["GreenTicketStore"]:
-            completed_at = self.cur_user_config.Data.GreenTicketStoreMonth
+            completed_at = self.cur_user_config.data.green_ticket_store_month
 
             if completed_at is not None and _current_month_marker(
                 completed_at
@@ -341,20 +388,27 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
                 )
 
         if not self.run_book["Annihilation"]:
-            now = game_now(self.cur_user_config.Info.Server)
-            start_weekday = self.cur_user_config.Task.AnnihilationStartWeekday
+            now = game_now(self.cur_user_config.info.server)
+            start_weekday = self.cur_user_config.task.annihilation_start_weekday
 
             if not _should_run_annihilation(
-                start_weekday, self.cur_user_config.Data.AnnihilationCompletedWeek, now
+                start_weekday,
+                self.cur_user_config.data.annihilation_completed_week,
+                now,
             ):
                 self.run_book["Annihilation"] = True
                 logger.info(
-                    f"账号 {self.cur_user_item.name} 本次跳过剿灭：开始日={start_weekday}，本周记录={self.cur_user_config.Data.AnnihilationCompletedWeek}"
+                    f"账号 {self.cur_user_item.name} 本次跳过剿灭：开始日={start_weekday}，本周记录={self.cur_user_config.data.annihilation_completed_week}"
                 )
 
     def _resolve_log_file_path(self) -> Path:
         """返回本次自动代理观察的 MAA 日志文件路径。"""
         return self.maa_log_path
+
+    async def _close_emulator(self) -> None:
+        """账号主动关闭成功后，托管收尾无需再次关闭同一实例。"""
+        if self.expander.emulator_needs_close:
+            self.expander.emulator_needs_close = not await close_emulator(self)
 
     async def _business_main(self):
         """自动代理模式主逻辑"""
@@ -376,16 +430,21 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
             self._failed_sanity_tasks.clear()
             self._failed_extra_tasks.clear()
             self._non_sanity_retry = False
+            self._series_over_limit_skipped = False
+            self._cultivate_farming_injected = False
+            self._cultivate_farming_completed = False
             await self.cur_user_item.set_state(
                 status=f"运行 - {MAA_RUN_MOOD_BOOK[self.phase]}"
             )
 
-            if not self.cur_user_config.Info.IfQuickConfig:
+            if not self.cur_user_config.info.if_quick_config:
                 # 来源队列整体交给 MAA 执行，不从隐藏面板推导任务或拆分阶段。
                 self.task_dict = {}
             elif self.phase == "Routine":
                 self.task_dict = {
-                    task: getattr(self.cur_user_config.Task, f"If{task}")
+                    task: getattr(
+                        self.cur_user_config.task, MAA_TASK_ENABLED_FIELDS[task]
+                    )
                     for task in MAA_TASKS
                 }
             elif self.phase == "Annihilation":
@@ -399,9 +458,10 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
                 f"账号 {self.cur_user_item.name} - 模式: {self.phase} - 任务列表: {list(self.task_dict.values())}"
             )
 
-            for i in range(self.script_config.Run.RunTimesLimit):
+            for i in range(self.script_config.run.run_times_limit):
                 if self.run_book[self.phase]:
                     break
+                self._attempt_started = False
                 if i:
                     # 仅同一模式的真实失败重登触发；正常切号继续沿用首次
                     # 成功时刻。必须先确认预下载停写，才能再次启动模拟器。
@@ -411,7 +471,7 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
 
                     await report_script_task_retrying()
                 logger.info(
-                    f"账号 {self.cur_user_item.name} - 模式: {self.phase} - 尝试次数: {i + 1}/{self.script_config.Run.RunTimesLimit}"
+                    f"账号 {self.cur_user_item.name} - 模式: {self.phase} - 尝试次数: {i + 1}/{self.script_config.run.run_times_limit}"
                 )
                 self.log_start_time = datetime.now().astimezone()
                 self._cultivate_archive_positions.clear()
@@ -426,9 +486,10 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
                     emulator = self.emulator
                     if emulator is None:
                         raise ValueError("MAA 代理缺少已绑定的模拟器实例")
+                    self.expander.emulator_needs_close = True
                     emulator_info = await emulator.open(
-                        game_device_id(self.script_config),
-                        ARKNIGHTS_PACKAGE_NAME[self.cur_user_config.Info.Server],
+                        game_device_id(self.script_config, device=self.device),
+                        ARKNIGHTS_PACKAGE_NAME[self.cur_user_config.info.server],
                         **mod_avd_open_kwargs(emulator, allowed=True),
                     )
                     self.emulator_info = emulator_info
@@ -438,7 +499,7 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
                     )
                     await Publisher.send(
                         id=self.task_info.task_id,
-                        type=protocol.TASK_NOTICE,
+                        type="task.notice",
                         data=WSTaskNoticeData(
                             level="error",
                             message=f"启动模拟器时出现异常: {e}",
@@ -449,7 +510,7 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
                     )
                     await self.cur_user_log.set_state(status="模拟器启动失败")
 
-                    await close_emulator(self)
+                    await self._close_emulator()
 
                     await Notify.send_notice(
                         LocalNotice(
@@ -462,13 +523,14 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
                     continue
 
                 logger.info(
-                    f"模拟器启动完成: 账号 {self.cur_user_uid} - 模式 {self.phase} - 实例 {game_device_id(self.script_config)} - ADB {emulator_info.adb_address}"
+                    f"模拟器启动完成: 账号 {self.cur_user_uid} - 模式 {self.phase} - 实例 {game_device_id(self.script_config, device=self.device)} - ADB {emulator_info.adb_address}"
                 )
 
                 if Config.setting.Function.IfSilence:
                     try:
                         await emulator.setVisible(
-                            game_device_id(self.script_config), False
+                            game_device_id(self.script_config, device=self.device),
+                            False,
                         )
                     except Exception as e:
                         logger.opt(exception=True).warning(f"模拟器隐藏失败: {e}")
@@ -484,13 +546,21 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
                     if self.maa_log_path.is_file()
                     else 0
                 )
+                core_log_path = self.maa_log_path.with_name("asst.log")
+                core_log_start = (
+                    _maa_core_log_checkpoint(core_log_path)
+                    if self.phase == "Annihilation"
+                    else None
+                )
                 logger.info(f"启动MAA进程: {self.maa_exe_path}")
                 self.wait_event.clear()
                 await self.maa_process_manager.open_process(
                     self.maa_exe_path, env=await self._maa_process_env()
                 )
+                self._attempt_started = True
                 # 启动提示保持至 MAA 进程创建完成，再清空并由本次 MAA 日志接管显示。
                 await self.cur_user_log.set_state(content=[])
+                await self.script_info.set_log("")
                 logger.info(
                     f"MAA 进程已创建: {self.maa_exe_path} - "
                     f"PID: {self.maa_process_manager.main_pid}"
@@ -511,8 +581,11 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
                 self._log_updates = asyncio.Queue(maxsize=1)
 
                 maa_log = "".join(self.cur_user_log.content)
+                # 每次尝试收尾都核对养成刷取（与库存保持同名，只能靠完成行确认，
+                # 被禁用或中途失败不会出现该行），失败后补跑非体力任务也不丢结果。
+                self._record_cultivate_completion(maa_log)
                 managed_tasks = (
-                    not self.native_base and self.cur_user_config.Info.IfQuickConfig
+                    not self.native_base and self.cur_user_config.info.if_quick_config
                 )
                 if (
                     managed_tasks
@@ -526,16 +599,61 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
                     for task in failed_sanity:
                         self.task_dict[task] = False
 
-                if self.cur_user_log.status == "Success!":
+                should_retry = _should_retry_maa(
+                    self.cur_user_log.status,
+                    maa_log,
+                    managed=managed_tasks,
+                    pending_tasks=self.task_dict,
+                )
+                if (
+                    core_log_start is not None
+                    and not self.run_book["Annihilation"]
+                    and self.cur_user_log.status == "MAA 部分任务执行失败"
+                    and _failed_maa_task_names(maa_log) in ({"理智作战"}, {"剿灭作战"})
+                    and await asyncio.to_thread(
+                        _annihilation_requires_manual_clear,
+                        core_log_path,
+                        core_log_start,
+                    )
+                ):
+                    message = "本期剿灭未解锁代理指挥，已跳过，请手动通关一次"
+                    await self.maa_process_manager.kill()
+                    await self.cur_user_log.set_state(status=message)
+                    await self.script_info.set_log(message)
+                    logger.warning(f"账号 {self.cur_user_item.name}：{message}")
+                    self.cur_user_config.data.annihilation_completed_week = (
+                        _current_week_marker(game_now(self.cur_user_config.info.server))
+                    )
+                    await self.cur_user_config.commit()
+                    self.run_book["Annihilation"] = True
+                    await Notify.send_notice(
+                        LocalNotice(
+                            title="已跳过剿灭",
+                            message=f"账号 {self.cur_user_item.name}：{message}",
+                            ticker=message,
+                            duration_seconds=3,
+                        )
+                    )
+                elif self.cur_user_log.status == "Success!":
                     # 剩余任务成功不覆盖此前明确失败且没有重试的体力任务。
-                    self.run_book[self.phase] = not self._failed_sanity_tasks
+                    # 理智任务因倍率超出区服上限被跳过时，本轮只跑了唤醒和其他
+                    # 任务，理智没花，同样不能算完成代理（结算会加次数、扣天数）。
+                    self.run_book[self.phase] = run_counts_as_proxy(
+                        failed_sanity_tasks=self._failed_sanity_tasks,
+                        series_skipped=self._series_over_limit_skipped,
+                        other_sanity_completed=sanity_ran(
+                            stock_completed=self._stock_depot_completed,
+                            event_completed=self._event_depot_completed,
+                            cultivate_ran=self._cultivate_farming_completed,
+                        ),
+                    )
                     logger.info(f"账号: {self.cur_user_uid} - MAA进程完成代理任务")
                     await self.script_info.set_log(
                         "检测到 MAA 完成代理任务\n正在等待相关程序结束"
                     )
                     if self.pending_res_version:
                         # 代理成功说明资源热更新已走完，记录版本供下次比对
-                        self.cur_user_config.Data.LastResVersion = (
+                        self.cur_user_config.data.last_res_version = (
                             self.pending_res_version
                         )
                         await self.cur_user_config.commit()
@@ -548,12 +666,17 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
                         f"{self.cur_user_log.status}\n正在中止相关程序"
                     )
 
-                    await self.maa_process_manager.kill()
-                    # 关模拟器之前把现场画面留下来：模拟器一关 adb 就补不到了。
-                    # 每次失败尝试都刷新，最后一次失败的画面才是最终现场。
-                    self._failure_shot = await self._take_failure_shot()
-                    await close_emulator(self)
-                    await process.kill_process(self.maa_exe_path)
+                    # 日常是最后一个阶段。仅在确认不再重试后、停止进程前保存回放。
+                    async with asyncio.TaskGroup() as tasks:
+                        if self.phase == "Routine" and (
+                            not should_retry
+                            or i + 1 == self.script_config.run.run_times_limit
+                        ):
+                            await self._request_replay(tasks)
+                        await self.maa_process_manager.kill()
+                        await self._save_failure_shot(self.cur_user_log)
+                        await self._close_emulator()
+                        await process.kill_process(self.maa_exe_path)
 
                     # 绿票商店每月顺手买一次，失败不重试也不惊动用户，月份没写回下次调度自会再来
                     if self.phase == "GreenTicketStore":
@@ -568,17 +691,14 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
                             )
                         )
 
-                if self.cur_user_config.Info.IfQuickConfig:
+                if self.cur_user_config.info.if_quick_config:
                     self._collect_cultivate_archive(maa_log, finalizing=True)
                     await self._finish_cultivate_round()
                 await self._sync_maa_config_updates()
 
-                if not _should_retry_maa(
-                    self.cur_user_log.status,
-                    maa_log,
-                    managed=managed_tasks,
-                    pending_tasks=self.task_dict,
-                ):
+                if self.run_book[self.phase]:
+                    break
+                if not should_retry:
                     if self.cur_user_log.status != "Success!":
                         logger.warning(
                             f"账号 {self.cur_user_item.name} 的"
@@ -772,34 +892,26 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
             return
         self._cultivate_progress_synced = False
         try:
-            raw_targets = json.loads(self.cur_user_config.Task.CultivateTargets)
+            raw_targets = json.loads(self.cur_user_config.task.cultivate_targets)
             targets = parse_cultivate_targets(raw_targets)
             if not targets:
                 self._cultivate_collected_depot = False
                 self._cultivate_collected_oper_box = False
                 self._cultivate_auto_raise_injected = False
                 return
-            # 培养会改变练度，必须重新查询，不能复用培养前的快照。
-            # 仅刷材料时沿用 TTL 缓存，保持既有请求次数。
-            skland = await maa_api.get_cultivate_skland_progression(
-                str(self.script_info.script_id),
-                str(self.cur_user_uid),
-                force=auto_raise_injected,
-            )
-            skland_bound = bool(
-                self.cur_user_config.Task.CultivateSklandAccount.strip()
-                and self.cur_user_config.Task.CultivateSklandUid.strip()
-            )
-            if skland_bound and not (skland and skland[0]):
-                logger.warning(
-                    f"账号 {self.cur_user_item.name} 森空岛练度刷新失败, 保留养成目标"
+            # 回退后按未绑定流程收尾，只用本轮干员识别确认达成。
+            # 森空岛正常时，培养会改变练度，必须重新查询；仅刷材料可沿用缓存。
+            skland = None
+            if not self._cultivate_local_fallback:
+                skland = await maa_api.get_cultivate_skland_progression(
+                    str(self.script_info.script_id),
+                    str(self.cur_user_uid),
+                    force=auto_raise_injected,
                 )
-                self._cultivate_collected_depot = False
-                self._cultivate_collected_oper_box = False
-                self._cultivate_auto_raise_injected = False
-                return
             # 库存识别不代表练度已更新；缺少本轮干员识别时保留原计划。
             if not (skland and skland[0]) and not self._cultivate_collected_oper_box:
+                self._cultivate_collected_depot = False
+                self._cultivate_auto_raise_injected = False
                 return
             context = ProviderContext(
                 maa_data_dir=self._cultivate_archive_dir(),
@@ -851,7 +963,7 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
                     updated_targets=updated,
                     deferred_targets=deferred,
                 )
-                self.cur_user_config.Task.CultivateTargets = json.dumps(
+                self.cur_user_config.task.cultivate_targets = json.dumps(
                     merged_payload, ensure_ascii=False
                 )
                 await self.cur_user_config.commit()
@@ -878,9 +990,9 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
     async def _set_cultivate_notice(self, notice: str) -> None:
         """写养成状态提示；值未变化时避免重复写盘。"""
 
-        if self.cur_user_config.Data.CultivateNotice == notice:
+        if self.cur_user_config.data.cultivate_notice == notice:
             return
-        self.cur_user_config.Data.CultivateNotice = notice
+        self.cur_user_config.data.cultivate_notice = notice
         await self.cur_user_config.commit()
 
     async def _prepare_cultivate_injection(
@@ -894,8 +1006,7 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
 
         仅在开关开启且目标非空或托管全部干员时生效（Routine 门控由调用方负责）；数据集、
         练度、库存不可用时暂停本轮养成，保留普通库存及后续理智任务。
-        绑定森空岛后拉取失败时暂停自动培养，
-        不使用缺少本轮识别保障的旧练度档案。
+        森空岛拉取失败时按未绑定流程使用本账号档案，随正常队列更新干员练度。
 
         Returns:
             (养成刷取任务, 是否存在原始目标, 本轮有效养成计划)
@@ -907,15 +1018,15 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
         self._cultivate_progress_synced = False
         raw_targets: list
         try:
-            raw_targets = json.loads(self.cur_user_config.Task.CultivateTargets)
+            raw_targets = json.loads(self.cur_user_config.task.cultivate_targets)
         except (TypeError, ValueError):
             raw_targets = []
         notice = takeover_notice_patch_value(
-            self.cur_user_config.Task.IfCultivate, raw_targets
+            self.cur_user_config.task.if_cultivate, raw_targets
         )
-        manage_owned = self.cur_user_config.Task.CultivateAllOwned
+        manage_owned = self.cur_user_config.task.cultivate_all_owned
         if notice is not None and not (
-            self.cur_user_config.Task.IfCultivate and manage_owned
+            self.cur_user_config.task.if_cultivate and manage_owned
         ):
             await self._set_cultivate_notice(notice)
             return None, False, None
@@ -923,11 +1034,11 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
             await self._set_cultivate_notice("")
             return None, True, None
         skland_bound = bool(
-            self.cur_user_config.Task.CultivateSklandAccount.strip()
-            and self.cur_user_config.Task.CultivateSklandUid.strip()
+            self.cur_user_config.task.cultivate_skland_account.strip()
+            and self.cur_user_config.task.cultivate_skland_uid.strip()
         )
         try:
-            # 注入前强刷；未绑定时沿用本地识别，绑定失败时暂停本轮养成。
+            # 每轮重新尝试同步，不将临时回退写入账号绑定。
             skland = await maa_api.get_cultivate_skland_progression(
                 str(self.script_info.script_id), str(self.cur_user_uid), force=True
             )
@@ -937,24 +1048,21 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
             )
             skland = None
         if (skland_bound or manage_owned) and not (skland and skland[0]):
-            await self._set_cultivate_notice("")
-            message = (
-                "森空岛练度同步失败，本轮养成已暂停；请检查网络或重新绑定森空岛，"
-                "日常与库存保持照常执行"
-            )
+            self._cultivate_local_fallback = True
+            skland = None
+            message = "森空岛练度同步失败，本轮改用本账号的本地识别数据"
             logger.warning(f"账号 {self.cur_user_item.name} {message}")
             if message not in self._missing_task_source_warned:
                 self._missing_task_source_warned.add(message)
                 await Publisher.send(
                     id=self.task_info.task_id,
-                    type=protocol.TASK_NOTICE,
+                    type="task.notice",
                     data=WSTaskNoticeData(
                         level="warning",
                         message=message,
-                        messageKey="core.edit.maaCultivateSklandSyncFailed",
+                        messageKey="plugins.maa_adapter.edit.maaCultivateSklandSyncFailed",
                     ),
                 )
-            return None, True, None
 
         try:
             if manage_owned and skland:
@@ -966,7 +1074,7 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
                 )
                 if merged_targets != raw_targets:
                     raw_targets = merged_targets
-                    self.cur_user_config.Task.CultivateTargets = json.dumps(
+                    self.cur_user_config.task.cultivate_targets = json.dumps(
                         raw_targets, ensure_ascii=False
                     )
                     await self.cur_user_config.commit()
@@ -1003,11 +1111,11 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
                     self._missing_task_source_warned.add(message)
                     await Publisher.send(
                         id=self.task_info.task_id,
-                        type=protocol.TASK_NOTICE,
+                        type="task.notice",
                         data=WSTaskNoticeData(
                             level="warning",
                             message=message,
-                            messageKey="core.edit.maaCultivateTargetsDeferred",
+                            messageKey="plugins.maa_adapter.edit.maaCultivateTargetsDeferred",
                         ),
                     )
             if not targets:
@@ -1023,10 +1131,10 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
                 maa_data_dir=self._cultivate_archive_dir(),
                 config_path=Config.config_path,
                 proxy=Config.proxy,
-                today=game_now(self.cur_user_config.Info.Server).date(),
+                today=game_now(self.cur_user_config.info.server).date(),
                 context=context,
                 require_observations=True,
-                auto_raise=self.cur_user_config.Task.CultivateAutoRaise,
+                auto_raise=self.cur_user_config.task.cultivate_auto_raise,
             )
         except Exception as e:
             logger.opt(exception=True).warning(
@@ -1038,11 +1146,11 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
                 self._missing_task_source_warned.add(message)
                 await Publisher.send(
                     id=self.task_info.task_id,
-                    type=protocol.TASK_NOTICE,
+                    type="task.notice",
                     data=WSTaskNoticeData(
                         level="warning",
                         message=message,
-                        messageKey="core.edit.maaCultivatePreparationUnavailable",
+                        messageKey="plugins.maa_adapter.edit.maaCultivatePreparationUnavailable",
                     ),
                 )
             return None, True, None
@@ -1055,7 +1163,7 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
                 updated_targets=updated_targets,
                 deferred_targets=deferred,
             )
-            self.cur_user_config.Task.CultivateTargets = json.dumps(
+            self.cur_user_config.task.cultivate_targets = json.dumps(
                 merged_payload, ensure_ascii=False
             )
             await self.cur_user_config.commit()
@@ -1089,14 +1197,14 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
     async def _prepare_auto_cultivate_injection(
         self, source_queue: list[dict]
     ) -> dict | None:
-        """自动培养独立门控；关闭或森空岛同步失败时不查询目录。"""
+        """自动培养只下发本轮有练度依据的目标。"""
 
         # 附加任务只在实际下发时登记；False 表示本轮已由 MAA 确认完成。
         if self.task_dict.get(_MAA_AUTO_CULTIVATE_TASK_NAME) is False:
             return None
         if self._cultivate_round_paused or not (
-            self.cur_user_config.Task.IfCultivate
-            and self.cur_user_config.Task.CultivateAutoRaise
+            self.cur_user_config.task.if_cultivate
+            and self.cur_user_config.task.cultivate_auto_raise
         ):
             return None
         targets = self._cultivate_execution_targets
@@ -1129,11 +1237,11 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
                 logger.warning(message)
                 await Publisher.send(
                     id=self.task_info.task_id,
-                    type=protocol.TASK_NOTICE,
+                    type="task.notice",
                     data=WSTaskNoticeData(
                         level="warning",
                         message=message,
-                        messageKey="core.edit.maaCultivateAutoRaiseUnsupported",
+                        messageKey="plugins.maa_adapter.edit.maaCultivateAutoRaiseUnsupported",
                     ),
                 )
             return None
@@ -1153,14 +1261,38 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
                 self._missing_task_source_warned.add(message)
                 await Publisher.send(
                     id=self.task_info.task_id,
-                    type=protocol.TASK_NOTICE,
+                    type="task.notice",
                     data=WSTaskNoticeData(
                         level="warning",
                         message=message,
-                        messageKey="core.edit.maaCultivateAutoRaiseDataUnavailable",
+                        messageKey="plugins.maa_adapter.edit.maaCultivateAutoRaiseDataUnavailable",
                     ),
                 )
             return None
+
+    async def _warn_series_over_limit(
+        self, series: int, limit: int, source: str
+    ) -> None:
+        """倍率超出该账号区服上限时跳过本轮理智任务，指名账号与计划。
+
+        MaaCore 对超限倍率直接判系列非法（不会自动降级），整段理智任务随之失败。
+        这里不下发非法值、也不改写用户存下的值，只停用本次理智任务并提示。
+        """
+
+        message = (
+            f"{source}的代理倍率 {series} 超出当前区服上限 {limit}，本次理智任务已"
+            f"跳过；请把倍率改为 1~{limit}，或换用其他计划。共享计划里的原值未改动"
+        )
+        if message in self._missing_task_source_warned:
+            return
+        self._missing_task_source_warned.add(message)
+
+        logger.warning(message)
+        await Publisher.send(
+            id=self.task_info.task_id,
+            type="task.notice",
+            data=WSTaskNoticeData(level="warning", message=message),
+        )
 
     async def _warn_missing_task_source(self, source_name: str, affected: str) -> None:
         """提示 MAA 任务队列里认不出某个原生任务，受影响的任务将按默认值运行。
@@ -1185,7 +1317,7 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
         logger.warning(message)
         await Publisher.send(
             id=self.task_info.task_id,
-            type=protocol.TASK_NOTICE,
+            type="task.notice",
             data=WSTaskNoticeData(level="warning", message=message),
         )
 
@@ -1199,7 +1331,7 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
         self._remember_pending_update()
 
         # 哔哩哔哩用户协议
-        if self.cur_user_config.Info.Server == "Bilibili":
+        if self.cur_user_config.info.server == "Bilibili":
             await agree_bilibili(self.maa_tasks_path, True)
         else:
             await agree_bilibili(self.maa_tasks_path, False)
@@ -1265,12 +1397,12 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
         gui_new_set["Gui"]["Localization"] = "zh-cn"
 
         # 原生来源的 TaskQueue 由用户在 MAA 原生界面维护；仅保留下方运行期 overlay。
-        if not self.native_base and self.cur_user_config.Info.IfQuickConfig:
+        if not self.native_base and self.cur_user_config.info.if_quick_config:
             await self._apply_maa_quick_config(gui_new_set)
 
         # 库存缓存按账号隔离属 overlay 层行为，与上方面板覆写同一个开关：
         # 关闭覆写常规配置时不读不写安装目录那份缓存，原样留给 MAA。
-        if self.cur_user_config.Info.IfQuickConfig:
+        if self.cur_user_config.info.if_quick_config:
             self._apply_depot_context(gui_new_set)
 
         self._configure_maa_runtime(
@@ -1334,13 +1466,13 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
         if self.phase == "Routine":
             # 运行异常可按当轮数据重建；MAA 已收尾后只补跑非体力任务。
             self.task_dict["DepotMaintain"] = (
-                self.cur_user_config.Task.IfDepotMaintain
+                self.cur_user_config.task.if_depot_maintain
                 and "DepotMaintain" not in self._failed_sanity_tasks
                 and not self._non_sanity_retry
             )
             # 活动关卡信息已在 MaaManager.prepare 里刷新过一次, 这里直接用缓存
             stage_info = await stage_service.get_stage_info(
-                "Info", server=self.cur_user_config.Info.Server
+                "Info", server=self.cur_user_config.info.server
             )
             activity_stages = stage_info.get("Activity", [])
 
@@ -1350,8 +1482,8 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
             try:
                 activity_open, resource_collection_open = _maa_activity_state(
                     json.loads(await stage_service.get_stage()),
-                    self.cur_user_config.Info.Server,
-                    now=datetime.now(timezone.utc),
+                    self.cur_user_config.info.server,
+                    now=datetime.now(UTC),
                 )
             except (KeyError, TypeError, ValueError, AttributeError) as e:
                 logger.warning(f"活动时段数据不可用，本轮不按活动条件跳过: {e}")
@@ -1361,9 +1493,10 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
         cultivate_plan = None
         auto_cultivate_task = None
         update_task = None
+        self._cultivate_local_fallback = False
         skland_bound = bool(
-            self.cur_user_config.Task.CultivateSklandAccount.strip()
-            and self.cur_user_config.Task.CultivateSklandUid.strip()
+            self.cur_user_config.task.cultivate_skland_account.strip()
+            and self.cur_user_config.task.cultivate_skland_uid.strip()
         )
         if self.phase == "Routine":
             (
@@ -1374,13 +1507,13 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
                 source_queue,
                 skip_farming=(
                     activity_open
-                    and self.cur_user_config.Task.CultivateSkipDuringActivity
+                    and self.cur_user_config.task.cultivate_skip_during_activity
                 )
                 or "DepotMaintain" in self._failed_sanity_tasks
                 or self._non_sanity_retry,
                 skip_this_round=(
                     resource_collection_open
-                    and self.cur_user_config.Task.CultivateSkipDuringResourceCollection
+                    and self.cur_user_config.task.cultivate_skip_during_resource_collection
                 ),
             )
             auto_cultivate_task = await self._prepare_auto_cultivate_injection(
@@ -1395,8 +1528,7 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
                     _find_task_source(
                         source_queue, _MAA_DATA_UPDATE_TASK_NAME, "UserDataUpdate"
                     ),
-                    # 已绑定森空岛时直接使用其练度，省去游戏内干员识别。
-                    update_oper_box=not skland_bound,
+                    update_oper_box=not skland_bound or self._cultivate_local_fallback,
                 )
 
         # 优先按任务名称匹配，确保多个 Fight 任务各自继承原生高级配置。
@@ -1449,15 +1581,15 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
         # 养成组本轮已花掉的额度不影响库存计划，反之亦然，两组各按自己的设置覆盖。
         _apply_depot_quota_override(
             cultivate_task,
-            medicine=self.cur_user_config.Task.CultivateMedicineNumb,
-            stone=self.cur_user_config.Task.CultivateStoneNumb,
+            medicine=self.cur_user_config.task.cultivate_medicine_numb,
+            stone=self.cur_user_config.task.cultivate_stone_numb,
         )
         # 库存保持计划：MAS 覆写常规配置面板维护的计划写回原生 PlanList。只覆盖
         # MAS 管理的三项（Stage/DropId/DropCount），其余原生字段（含用户在 MAA 里
         # 设的药/石开关）整条透传，不按 #927 前的口径硬编码 UseMedicine/UseStone。
         if "DepotMaintain" in task_set:
             task_set["DepotMaintain"] = _build_depot_maintain_task(
-                self.cur_user_config.Task.DepotMaintainPlans,
+                self.cur_user_config.task.depot_maintain_plans,
                 source_task=task_set["DepotMaintain"],
             )
             stock_task = task_set["DepotMaintain"]
@@ -1467,8 +1599,8 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
             else:
                 _apply_depot_quota_override(
                     stock_task,
-                    medicine=self.cur_user_config.Task.DepotMaintainMedicineNumb,
-                    stone=self.cur_user_config.Task.DepotMaintainStoneNumb,
+                    medicine=self.cur_user_config.task.depot_maintain_medicine_numb,
+                    stone=self.cur_user_config.task.depot_maintain_stone_numb,
                 )
             stock_skipped = (
                 activity_open and stock_task.get("SkipDuringActivity", False)
@@ -1497,19 +1629,21 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
                 cultivate_task = None
 
         # 加载关卡号配置
-        if self.cur_user_config.Stage.StageMode == "Fixed":
+        series_source = f"账号「{self.cur_user_item.name}」"
+        if self.cur_user_config.stage.stage_mode == "Fixed":
             plan_data = {
-                stage_key: getattr(self.cur_user_config.Stage, stage_key)
+                stage_key: getattr(self.cur_user_config.stage, stage_key)
                 for stage_key in MAA_STAGE_KEY
             }
         else:
             # StageMode 的 ref 已将类型域限定为 MaaPlanConfig。
             plan = cast(
-                MaaPlanConfig, Config.PlanConfig[self.cur_user_config.Stage.StageMode]
+                MaaPlanConfig, Config.PlanConfig[self.cur_user_config.stage.stage_mode]
             )
+            series_source += f"的计划表「{plan.info.name}」"
             plan_data = {
                 stage_key: plan.get_current_info(
-                    stage_key, server=self.cur_user_config.Info.Server
+                    stage_key, server=self.cur_user_config.info.server
                 )
                 for stage_key in MAA_STAGE_KEY
             }
@@ -1523,11 +1657,11 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
                 annihilation_source or fight_source, MAA_ANNIHILATION_FIGHT_BASE
             )
             task_set["Fight"]["UseMedicine"] = bool(
-                plan_data.get("MedicineNumb", 0) != 0
+                plan_data.get("medicine_numb", 0) != 0
             )
-            task_set["Fight"]["MedicineCount"] = plan_data.get("MedicineNumb", 0)
+            task_set["Fight"]["MedicineCount"] = plan_data.get("medicine_numb", 0)
             task_set["Fight"]["AnnihilationStage"] = (
-                self.cur_user_config.Task.Annihilation
+                self.cur_user_config.task.annihilation
             )
 
         elif self.phase == "Routine":
@@ -1541,18 +1675,29 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
             )
             # 理智药配置
             task_set["Fight"]["UseMedicine"] = bool(
-                plan_data.get("MedicineNumb", 0) != 0
+                plan_data.get("medicine_numb", 0) != 0
             )
-            task_set["Fight"]["MedicineCount"] = plan_data.get("MedicineNumb", 0)
-            # 关卡配置
-            task_set["Fight"]["Series"] = int(plan_data.get("SeriesNumb", "0"))
+            task_set["Fight"]["MedicineCount"] = plan_data.get("medicine_numb", 0)
+            # 关卡配置。共享计划按上游公开范围（1~10）存储，但外服仍只认 1~6：
+            # 超限值时不下发非法倍率，只跳过本轮理智任务并指名账号与计划，
+            # 不改共享计划里存的原值（改不改由用户决定）。
+            series_numb = int(plan_data.get("series_numb", "0"))
+            series_limit = max_series(self.cur_user_config.info.server)
+            if self.task_dict["Fight"] and series_numb > series_limit:
+                self.task_dict["Fight"] = False
+                self._series_over_limit_skipped = True
+                await self._warn_series_over_limit(
+                    series_numb, series_limit, series_source
+                )
+            else:
+                task_set["Fight"]["Series"] = series_numb
             task_set["Fight"]["StagePlan"] = [
                 (
                     ""
                     if plan_data.get(stage_key, "-") == "*"
                     else plan_data.get(stage_key, "-")
                 )
-                for stage_key in ("Stage", "Stage_1", "Stage_2", "Stage_3")
+                for stage_key in ("stage", "stage_1", "stage_2", "stage_3")
                 if plan_data.get(stage_key, "-") != "-"
             ]
             task_set["Fight"]["IsStageManually"] = True
@@ -1566,18 +1711,18 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
                 fight_source = deepcopy(task_set["Fight"])
 
             # 基建配置
-            if self.cur_user_config.Task.InfrastMode == "Custom":
+            if self.cur_user_config.task.infrast_mode == "Custom":
                 infrast_path = (
                     Path.cwd()
                     / f"data/{self.script_info.script_id}/{self.cur_user_uid}/Infrastructure/infrastructure.json"
                 )
                 infrast_plans, infrast_problem = load_infrast_plans(
-                    self.cur_user_config.Data.CustomInfrast
+                    self.cur_user_config.data.custom_infrast
                 )
                 if infrast_problem is None:
                     infrast_path.parent.mkdir(parents=True, exist_ok=True)
                     infrast_path.write_text(
-                        self.cur_user_config.Data.CustomInfrast, encoding="utf-8"
+                        self.cur_user_config.data.custom_infrast, encoding="utf-8"
                     )
                     task_set["Infrast"]["Mode"] = "Custom"
                     task_set["Infrast"]["Filename"] = str(infrast_path)
@@ -1600,7 +1745,7 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
                         if self._infrast_plan_index is None:
                             self._infrast_plan_count = len(infrast_plans)
                             self._infrast_plan_index = (
-                                int(self.cur_user_config.Data.InfrastPlanIndex)
+                                int(self.cur_user_config.data.infrast_plan_index)
                                 % self._infrast_plan_count
                             )
                         task_set["Infrast"]["PlanSelect"] = self._infrast_plan_index
@@ -1612,7 +1757,7 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
                     )
                     await Publisher.send(
                         id=self.task_info.task_id,
-                        type=protocol.TASK_NOTICE,
+                        type="task.notice",
                         data=WSTaskNoticeData(
                             level="warning",
                             message=(
@@ -1623,7 +1768,7 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
                     )
                     task_set["Infrast"]["Mode"] = "Normal"
             else:
-                task_set["Infrast"]["Mode"] = self.cur_user_config.Task.InfrastMode
+                task_set["Infrast"]["Mode"] = self.cur_user_config.task.infrast_mode
 
         event_depot_task = None
         if (
@@ -1631,7 +1776,7 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
             and (not self._event_depot_completed)
             and "EventDepotMaintain" not in self._failed_sanity_tasks
             and not self._non_sanity_retry
-            and self.cur_user_config.Task.IfEventDepotMaintain
+            and self.cur_user_config.task.if_event_depot_maintain
         ):
             event_depot_source = _find_task_source(
                 task_queue=source_queue,
@@ -1643,20 +1788,20 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
                 task_type="DepotMaintain",
             )
             event_depot_task, activity_notices = _build_event_depot_maintain_task(
-                self.cur_user_config.Task.EventDepotMaintainPlans,
+                self.cur_user_config.task.event_depot_maintain_plans,
                 activity_stages,
                 source_task=event_depot_source,
             )
             _apply_depot_quota_override(
                 event_depot_task,
-                medicine=self.cur_user_config.Task.EventDepotMaintainMedicineNumb,
-                stone=self.cur_user_config.Task.EventDepotMaintainStoneNumb,
+                medicine=self.cur_user_config.task.event_depot_maintain_medicine_numb,
+                stone=self.cur_user_config.task.event_depot_maintain_stone_numb,
             )
             for notice_key, notice in activity_notices:
                 logger.warning(notice)
                 await Publisher.send(
                     id=self.task_info.task_id,
-                    type=protocol.TASK_NOTICE,
+                    type="task.notice",
                     data=WSTaskNoticeData(
                         level="warning",
                         message=notice,
@@ -1685,7 +1830,7 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
                 if update_task is not None:
                     task_queue.append(update_task)
                     self.task_dict[_MAA_DATA_UPDATE_TASK_NAME] = True
-                    if not skland_bound:
+                    if update_task["UpdateOperBox"]:
                         self._cultivate_progress_synced = False
             task_queue.append(task_set[task_type])
 
@@ -1694,6 +1839,7 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
             if task_type == "StartUp" and cultivate_task is not None:
                 # 没有普通库存参与时，养成备料仍位于活动阶段之后。
                 task_queue.append(cultivate_task)
+                self._cultivate_farming_injected = True
 
         # 绿票商店走 MAA 的自定义任务，本模式下队列里只有它和开始唤醒
         if self.phase == "GreenTicketStore":
@@ -1703,13 +1849,9 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
         # 生息演算、用户自定义任务等)不透传带回——用户自定义任务队列只在原生
         # 来源存在(MAS 零写入, 安装目录原生配置即现场)。
 
-    async def _resolve_avd_device(self) -> tuple[Path, int, str] | None:
-        """这次用的设备是 ModAVD 实例时返回 ``(根目录, 控制台端口, SDK 的 adb)``，否则 ``None``。
-
-        控制台端口和 adb 都问 modavd（``modavd list``；根目录可以设 ``portBase`` 换一段端口），假 MuMu
-        截图组件按控制台端口找共享内存。
-        """
-        index = game_device_id(self.script_config)
+    async def _resolve_avd_device(self) -> tuple[Path, str] | None:
+        """返回当前 ModAVD 的安装根目录和专用 ADB 路径，其他模拟器返回 None。"""
+        index = game_device_id(self.script_config, device=self.device)
         emulator = self.emulator
         if emulator is None:
             return None
@@ -1719,30 +1861,25 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
         adb_info = await emulator.avd_adb_info(index)
         if adb_info is None:
             raise RuntimeError(f"设备 {index} 不是 ModAVD 实例")
-        return (
-            emulator.installation_root(index),
-            adb_info.ports.console,
-            adb_info.adb_exe,
-        )
+        root = emulator.installation_root(index)
+        require_native_modavd(self.maa_root_path, root)
+        return root, adb_info.adb_exe
 
     async def _maa_process_env(self) -> dict[str, str] | None:
         """MAA 进程的环境变量。ModAVD 实例上把它（连同 MaaCore 起的 adb）指到脚本专用的 adb
         server（``modavd servers`` 报的 ``script_adb_server_port``，默认 20049），不落到 5037；其余模拟器返回 ``None``，
         照旧继承 MAS 的环境。"""
         return await script_process_env(
-            self.emulator, game_device_id(self.script_config)
+            self.emulator, game_device_id(self.script_config, device=self.device)
         )
 
     def _configure_maa_runtime(
         self,
         gui_new_set: dict,
         emulator_info: DeviceInfo,
-        avd: tuple[Path, int, str] | None = None,
+        avd: tuple[Path, str] | None = None,
     ) -> None:
-        """两种覆写常规配置状态均需的启动、模拟器和账号设置，不改任务选择。
-
-        ``avd`` 是 :meth:`_resolve_avd_device` 的结果：ModAVD 实例的 ``(根目录, 控制台端口, SDK 的 adb)``。
-        """
+        """配置启动、模拟器和账号设置，保留用户的任务选择。"""
 
         current_gui = gui_new_set["Configurations"]["Default"]["Gui"]
 
@@ -1754,34 +1891,11 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
         if emulator_info.adb_address != "Unknown":
             current_gui["ConnectSettings"]["Address"] = emulator_info.adb_address
 
-        # ModAVD 实例：MAA 支持原生 ModAVD 连接（v6.22.1-beta.1 起）且根目录带截图库时走原生
-        # 连接，否则走假 MuMu 截图通道（MuMu 12 预设 + 桥接 + 实例号 = 控制台端口）；
-        # 雷电 / MuMu 实例不经过这里。这些键和上面的地址一样，由原生配置快照在任务结束后还原。
         self._avd_screencap_guard = avd is not None
-        self._avd_native = False
         if avd is not None:
-            avd_root, avd_console, avd_adb = avd
-            native = use_native_modavd(self.maa_root_path, avd_root)
-            self._avd_native = native
-            if native:
-                logger.info(
-                    f"ModAVD 实例（控制台端口 {avd_console}）：MAA 截图走原生 ModAVD 连接"
-                )
-            else:
-                ensure_mumu_shim(avd_root)
-                logger.info(
-                    f"ModAVD 实例（控制台端口 {avd_console}）：MAA 截图走假 MuMu 通道"
-                    f"（原生连接要求 MAA 支持 ModAVD 连接配置："
-                    f"{maa_supports_native_modavd(self.maa_root_path)}，"
-                    f"根目录有 {MODAVD_EXTRAS_LIBRARY}："
-                    f"{modavd_extras_library(avd_root).is_file()}）"
-                )
+            avd_root, avd_adb = avd
             current_gui["ConnectSettings"] = build_maa_connect_settings(
-                avd_root,
-                avd_console,
-                current_gui.get("ConnectSettings"),
-                avd_adb,
-                native=native,
+                avd_root, current_gui.get("ConnectSettings"), avd_adb
             )
         else:
             # 先按所选实例解析安装，避免多安装管理器沿用上一次命中的 ADB。
@@ -1789,7 +1903,7 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
             if emulator is None:
                 raise ValueError("无法解析所选模拟器实例，请检查模拟器配置")
             device_ref = resolve_device_ref(
-                emulator, game_device_id(self.script_config)
+                emulator, game_device_id(self.script_config, device=self.device)
             )
             # 自定义管理器可无专用引用，多安装管理器仍须解析所选安装。
             if device_ref is None:
@@ -1821,7 +1935,7 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
             )
 
         post_actions = MAA_TASK_TRANSITION_METHOD_BOOK[
-            self.script_config.Run.TaskTransitionMethod
+            self.script_config.run.task_transition_method
         ]
         current_gui["PostActions"] = int(post_actions)
         current_gui["RuntimeSettings"]["StartGame"] = True
@@ -1838,7 +1952,7 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
         )
         # 接管开启即暂停原生更新，不因本轮更新失败而重新启用。
         # GitHub 资源源仅支持手动下载，临时选择随快照恢复，不改变 CDK。
-        if self.script_config.Update.TakeoverEnabled:
+        if self.script_config.updates.takeover_enabled:
             update_settings["CheckOnStartup"] = False
             update_settings["AutoDownloadUpdatePackage"] = False
             update_settings["UpdateSource"] = "GitHub"
@@ -1851,8 +1965,8 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
             gui_new_set.setdefault("AnnouncementInfo", {})["DoNotShow"] = True
             update_settings["DoNotShowUpdate"] = True
 
-        server = self.cur_user_config.Info.Server
-        account = self.cur_user_config.Info.Id
+        server = self.cur_user_config.info.server
+        account = self.cur_user_config.info.id
         current_gui["RuntimeSettings"]["ClientType"] = _MAA_CLIENT_TYPE_TO_INT.get(
             server, 0
         )
@@ -1965,7 +2079,7 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
                 current,
                 maa_scheme_name(archive),
                 ignore_keys=_MAA_TASK_KEYS_NOT_MERGED
-                if self.cur_user_config.Info.IfQuickConfig
+                if self.cur_user_config.info.if_quick_config
                 else frozenset(),
             ):
                 continue
@@ -1973,6 +2087,19 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
             logger.info(
                 f"账号 {self.cur_user_item.name} 的 MAA 配置变更已回写存档: {name}"
             )
+
+    def _record_cultivate_completion(self, maa_log: str) -> None:
+        """按单次尝试的日志累计养成刷取的完成确认。
+
+        MAA 明确失败后只补跑非体力任务，下一轮不再下发养成，新的日志里也就
+        没有完成行；确认结果必须跨尝试保留，否则养成刷完、基建补跑成功的那天
+        会被判成没代理。
+        """
+
+        self._cultivate_farming_completed = (
+            self._cultivate_farming_completed
+            or cultivate_ran(maa_log, injected=self._cultivate_farming_injected)
+        )
 
     async def check_log(self, log_content: list[str], latest_time: datetime) -> None:
         """日志回调"""
@@ -1988,8 +2115,8 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
                 self.task_dict["Fight"] = False
                 self.run_book["Annihilation"] = True
                 if not self._annihilation_weekly_completion_recorded:
-                    self.cur_user_config.Data.AnnihilationCompletedWeek = (
-                        _current_week_marker(game_now(self.cur_user_config.Info.Server))
+                    self.cur_user_config.data.annihilation_completed_week = (
+                        _current_week_marker(game_now(self.cur_user_config.info.server))
                     )
                     await self.cur_user_config.commit()
                     self._annihilation_weekly_completion_recorded = True
@@ -2008,7 +2135,7 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
             and f"完成任务: {MAA_GREEN_TICKET_STORE_TASK['Name']}" in log
         ):
             self.run_book["GreenTicketStore"] = True
-            self.cur_user_config.Data.GreenTicketStoreMonth = datetime.now(
+            self.cur_user_config.data.green_ticket_store_month = datetime.now(
                 tz=_utils_constants.UTC4
             )
             await self.cur_user_config.commit()
@@ -2024,7 +2151,7 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
         ):
             self._infrast_plan_advanced = True
             next_index = (self._infrast_plan_index + 1) % self._infrast_plan_count
-            self.cur_user_config.Data.InfrastPlanIndex = next_index
+            self.cur_user_config.data.infrast_plan_index = next_index
             await self.cur_user_config.commit()
             logger.info(
                 f"账号 {self.cur_user_item.name} 基建换班已完成第 "
@@ -2033,12 +2160,12 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
 
         # 养成采集：识别链完成标记 → 立即读安装目录识别数据落用户档案
         # （方案 §4.2/决策 31，T1.17；无标记时不读不采）
-        if self.cur_user_config.Info.IfQuickConfig:
+        if self.cur_user_config.info.if_quick_config:
             self._collect_cultivate_archive(log)
 
-        # ModAVD 实例上截图不许回落到普通 adb（约 250 ms，账号 09-26 定「不如不做」）
+        # ModAVD 使用普通 ADB 截图时延过高，按原有任务规则报告失败。
         avd_fallback = (
-            screencap_fallback_status(log, native=getattr(self, "_avd_native", False))
+            screencap_fallback_status(log)
             if getattr(self, "_avd_screencap_guard", False)
             else None
         )
@@ -2101,14 +2228,14 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
                     re.search(
                         rf"任务出错:\s*{re.escape(name)}(?:\s+#\d+| \(仓库识别\))?\s*$",
                         log,
-                        re.M,
+                        re.MULTILINE,
                     )
                     for name in event_names
                 )
                 event_completed = re.search(
                     r"完成任务: (?:活动关均衡理智|活动库存保持)(?:\s+#\d+| \(仓库识别\))?\s*$",
                     log,
-                    re.M,
+                    re.MULTILINE,
                 )
                 # 旧版只有「部分失败」标题，无法归属失败阶段时仍允许重试。
                 completion_known = completed_log or bool(error_summaries)
@@ -2124,14 +2251,8 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
 
             # 培养目标未完成不算整轮错误，不根据培养失败计数触发重试。
             # 最终失败结论以 MAA 收尾日志为准，已完成的仓库识别或刷关子链不能覆盖它。
-            if (
-                failed_log
-                or any(self.task_dict.values())
-                or any(
-                    log.rfind(f"任务出错: {name}") > log.rfind(f"完成任务: {name}")
-                    for name in re.findall(r"任务出错: ([^\r\n]+)", log)
-                )
-            ):
+            # 子任务告警可能早于父任务成功；不推翻 MAA 明确宣告整轮成功。
+            if failed_log or any(self.task_dict.values()):
                 await self.cur_user_log.set_state(status="MAA 部分任务执行失败")
             else:
                 await self.cur_user_log.set_state(status="Success!")
@@ -2154,11 +2275,11 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
         elif self.is_log_stalled(
             latest_time,
             minutes=max(
-                getattr(self.script_config.Run, MAA_MODE_TIME_LIMIT_BOOK[self.phase]),
-                self.script_config.Run.GameUpdateTimeLimit,
+                getattr(self.script_config.run, MAA_MODE_TIME_LIMIT_BOOK[self.phase]),
+                self.script_config.run.game_update_time_limit,
             )
             if self.if_game_hot_update
-            else getattr(self.script_config.Run, MAA_MODE_TIME_LIMIT_BOOK[self.phase]),
+            else getattr(self.script_config.run, MAA_MODE_TIME_LIMIT_BOOK[self.phase]),
         ):
             await self.cur_user_log.set_state(status="MAA 进程超时")
         else:
@@ -2169,9 +2290,13 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
             logger.info(f"MAA 任务结果: {self.cur_user_log.status}, 日志锁已释放")
             self.wait_event.set()
 
-    async def _take_failure_shot(self) -> Path | None:
-        """通过失败截图会话复用或生成本次失败画面，避免重复采集。"""
-        return await self._failure_capture.run(self._capture_failure_shot)
+    async def _save_failure_shot(self, log: LogRecord) -> None:
+        """只为当前尝试补截，保留已拍到的现场。"""
+        if log.uid in self._failure_shots:
+            return
+        shot = await self._failure_capture.run(self._capture_failure_shot)
+        if shot is not None:
+            self._failure_shots[log.uid] = shot
 
     async def _capture_failure_shot(self) -> Path | None:
         """取一张失败现场画面：上游 debug/interface 图优先，adb 补截兜底。
@@ -2204,20 +2329,32 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
             self._failure_capture.save, image, dir_name="maa-failure"
         )
 
+    async def _request_replay(self, tasks: asyncio.TaskGroup) -> None:
+        """只为实际启动的最终失败请求一次，异常中止由收尾补发。"""
+        if (
+            self._attempt_started
+            and self._replay is None
+            and self.script_config.run.failure_replay_enabled
+            and not self.stopped_manually
+            and self.cur_user_log.status != "Success!"
+        ):
+            self._replay = tasks.create_task(_failure_replay())
+            await asyncio.sleep(0)
+
     async def _business_final(self):
         """在运行前检查通过后汇总日志与账号结果，完成进程、模拟器、失败截图及通知相关收尾。"""
         if self.check_result != "Pass":
             logger.info(f"MAA 检查未通过，跳过任务收尾: {self.check_result}")
             return
 
-        self.history.begin_user_history_capture(
-            self.script_info,
-            self.cur_user_item,
-            failed=bool(self.cur_user_item.logs)
-            and not (self.run_book["Annihilation"] and self.run_book["Routine"])
-            and not self.stopped_manually,
-        )
+        async with asyncio.TaskGroup() as tasks:
+            if not (self.run_book["Annihilation"] and self.run_book["Routine"]):
+                await self._request_replay(tasks)
+            await self._finish_account(self._replay)
 
+    async def _finish_account(
+        self, capture: asyncio.Task[HistoryAttachmentInput | None] | None
+    ) -> None:
         started_at = time.monotonic()
 
         logger.info("MAA 收尾: 停止日志监控")
@@ -2232,7 +2369,7 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
 
         # 中止可能绕过每轮结束后的刷新；正常已刷新时标记为空，不重复请求。
         current_log = self.current_log_at(self.log_start_time)
-        if current_log is not None and self.cur_user_config.Info.IfQuickConfig:
+        if current_log is not None and self.cur_user_config.info.if_quick_config:
             self._collect_cultivate_archive(
                 "".join(current_log.content), finalizing=True
             )
@@ -2245,15 +2382,13 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
         # 补截必须赶在关模拟器之前
         if_success = self.run_book["Annihilation"] and self.run_book["Routine"]
 
-        # 失败画面：失败尝试路径已在关模拟器前留下的优先；否则现在取
-        # （如总时限中止，模拟器此时仍开着）。成功轮不取，手动停止只保留已有图。
-        failure_shot: Path | None = self._failure_shot
-        if not if_success and failure_shot is None and not self.stopped_manually:
-            failure_shot = await self._take_failure_shot()
+        # 总时限中止时可能还未截图。手动停止不补截，也不改动之前的截图。
+        if not if_success and current_log is not None and not self.stopped_manually:
+            await self._save_failure_shot(current_log)
 
-        if self.script_config.Run.TaskTransitionMethod == "ExitEmulator":
+        if self.script_config.run.task_transition_method == "ExitEmulator":
             logger.info("账号任务结束, 关闭模拟器")
-            await close_emulator(self)
+            await self._close_emulator()
 
         await self.run_user_scripts_after(self.cur_user_config)
 
@@ -2287,23 +2422,33 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
                 diagnostic = f"MAA 统计解析失败：{error}"
                 logger.opt(exception=True).warning(diagnostic)
                 await log_item.append_content(f"\n{diagnostic}\n")
-            history_records.append(
-                HistoryWrite(
-                    time=t.astimezone(_utils_constants.UTC4),
-                    username=self.cur_user_item.name,
-                    script_name=self.script_info.name,
-                    status="success"
-                    if log_item.status == "Success!"
-                    else "cancelled"
-                    if self.stopped_manually
-                    and log_item is self.cur_user_log
-                    and log_item.status == "任务被用户手动中止"
-                    else "error",
-                    message=log_item.status,
-                    logs="".join(log_item.content),
-                    data=data,
-                )
+            record = HistoryWrite(
+                time=t.astimezone(_utils_constants.UTC4),
+                username=self.cur_user_item.name,
+                script_name=self.script_info.name,
+                status="success"
+                if log_item.status == "Success!"
+                else "cancelled"
+                if self.stopped_manually
+                and log_item is self.cur_user_log
+                and log_item.status == "任务被用户手动中止"
+                else "error",
+                message=log_item.status,
+                logs="".join(log_item.content),
+                data=data,
             )
+            shot = self._failure_shots.get(log_item.uid)
+            if shot is not None and record.status == "error":
+                record.attachments.append(
+                    HistoryAttachmentInput(
+                        path=shot,
+                        kind="image",
+                        role="failure_screenshot",
+                        display_name="失败截图",
+                        archive_mode="copy",
+                    )
+                )
+            history_records.append(record)
 
         statistics: dict[str, object] = {
             key: value.value
@@ -2328,11 +2473,11 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
         )
         progress_lines = list(cultivate_progress)
         if (
-            self.cur_user_config.Info.IfQuickConfig
-            and self.cur_user_config.Task.IfCultivate
+            self.cur_user_config.info.if_quick_config
+            and self.cur_user_config.task.if_cultivate
         ):
             try:
-                raw_targets = json.loads(self.cur_user_config.Task.CultivateTargets)
+                raw_targets = json.loads(self.cur_user_config.task.cultivate_targets)
             except (TypeError, ValueError):
                 raw_targets = None
             if isinstance(raw_targets, list):
@@ -2360,6 +2505,8 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
         # 失败轮取到现场画面时同样发送——登录失败这类开局即败的轮次，用户
         # 只能靠图看到卡在哪，不能因为没跑过体力就把现场吞掉。
         images: list[NotificationImage] = []
+        # 账号通知仍只展示最近的失败画面。
+        failure_shot = next(reversed(self._failure_shots.values()), None)
         if not if_success and failure_shot is not None:
             try:
                 loaded = await prepare_screenshot_images(
@@ -2378,41 +2525,57 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
                 images = []
         if self.run_book["Annihilation"] and self.run_book["Routine"]:
             if (
-                self.cur_user_config.Data.ProxyTimes == 0
-                and self.cur_user_config.Info.RemainedDay != -1
+                self.cur_user_config.data.proxy_times == 0
+                and self.cur_user_config.info.remained_day != -1
             ):
-                self.cur_user_config.Info.RemainedDay = (
-                    self.cur_user_config.Info.RemainedDay - 1
+                self.cur_user_config.info.remained_day = (
+                    self.cur_user_config.info.remained_day - 1
                 )
                 await self.cur_user_config.commit()
-            self.cur_user_config.Data.ProxyTimes = (
-                self.cur_user_config.Data.ProxyTimes + 1
+            self.cur_user_config.data.proxy_times = (
+                self.cur_user_config.data.proxy_times + 1
             )
             await self.cur_user_config.commit()
 
             await self.cur_user_item.set_state(status="完成")
             logger.success(f"账号 {self.cur_user_uid} 的自动代理任务已完成")
         else:
-            logger.warning(f"账号 {self.cur_user_uid} 的自动代理任务未完成")
+            if self._series_over_limit_skipped and not sanity_ran(
+                stock_completed=self._stock_depot_completed,
+                event_completed=self._event_depot_completed,
+                cultivate_ran=self._cultivate_farming_completed,
+            ):
+                # 本轮只跑过唤醒等非理智任务，理智没花：不算完成，也不能加次数/扣天数。
+                # 状态沿用框架既有的「异常」——前端有对应标签与配色，遥测按失败统计，
+                # AutoProxyWorker 也能落到 failed；具体原因写日志，配合前面的提示
+                # 指明是哪个账号、哪个计划，新增状态值宿主并不认识。
+                logger.warning(
+                    f"账号 {self.cur_user_uid} 的自动代理任务未完成："
+                    f"代理倍率超出区服上限，理智任务已跳过"
+                )
+            else:
+                logger.warning(f"账号 {self.cur_user_uid} 的自动代理任务未完成")
             await self.cur_user_item.set_state(status="异常")
 
-        if failure_shot is not None and history_records:
-            # 原图还供上游诊断与问题包使用，归档只复制，不接管源文件。
-            history_records[-1].attachments.append(
-                HistoryAttachmentInput(
-                    path=failure_shot,
-                    kind="image",
-                    role="failure_screenshot",
-                    display_name="失败截图",
-                    archive_mode="copy",
+        if capture is not None and history_records:
+            # 回放被取消时仍要写历史。只等待任务结束，让收尾自身的取消正常传播。
+            if not capture.done():
+                await asyncio.wait((capture,))
+            attachment = None if capture.cancelled() else capture.result()
+            if attachment is not None and history_records[-1].status == "error":
+                history_records[-1].attachments.append(attachment)
+        for record in history_records:
+            try:
+                await History.record(record)
+            except HistorySaveError as error:
+                state = (
+                    "记录已保存，部分内容归档失败"
+                    if error.record_saved
+                    else "记录未保存"
                 )
-            )
-        await self.history.save_user_history(
-            history_records,
-            script=self.script_info,
-            user=self.cur_user_item,
-            log_warning=logger.opt(exception=True).warning,
-        )
+                logger.warning(f"历史{state}：{error}")
+            except Exception as error:  # noqa: BLE001 - 单条写入异常不能阻断后续记录和通知
+                logger.warning(f"历史保存失败：{error}")
 
         if self.run_book["Annihilation"] and self.run_book["Routine"]:
             await Notify.send_notice(
@@ -2445,7 +2608,7 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
                 logger.opt(exception=True).warning(f"推送统计通知时出现异常: {e}")
                 await Publisher.send(
                     id=self.task_info.task_id,
-                    type=protocol.TASK_NOTICE,
+                    type="task.notice",
                     data=WSTaskNoticeData(
                         level="error", message=f"推送统计通知时出现异常: {e}"
                     ),
@@ -2469,7 +2632,7 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
                 logger.opt(exception=True).warning(f"推送六星通知时出现异常: {e}")
                 await Publisher.send(
                     id=self.task_info.task_id,
-                    type=protocol.TASK_NOTICE,
+                    type="task.notice",
                     data=WSTaskNoticeData(
                         level="error", message=f"推送六星通知时出现异常: {e}"
                     ),
@@ -2483,7 +2646,7 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
         logger.opt(exception=True).warning(f"自动代理任务出现异常: {exc}")
         await Publisher.send(
             id=self.task_info.task_id,
-            type=protocol.TASK_NOTICE,
+            type="task.notice",
             data=WSTaskNoticeData(
                 level="error", message=f"自动代理任务出现异常: {exc}"
             ),
@@ -2492,7 +2655,7 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
     async def main_logic(self):
         """在账号硬时限内执行专项主流程，并在退出时提交账号、用户运行节点及日志记录。"""
         try:
-            async with asyncio.timeout(self.script_config.Run.HardTimeLimit * 60):
+            async with asyncio.timeout(self.script_config.run.hard_time_limit * 60):
                 await self._business_main()
         finally:
             await self.cur_user_config.commit()

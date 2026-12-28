@@ -9,16 +9,56 @@ from app.core import downloads as host_downloads
 from app.models.config import GlobalConfig
 from tests.config_support import activate_config
 
+from maa_adapter.tasks import manager
 from maa_adapter.updates import fluxdown
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("target", ["v6.23.2", None])
+@pytest.mark.parametrize("exe_present", [False, True])
+async def test_official_update_checks_launcher_before_releasing_first_account(
+    monkeypatch, tmp_path, target, exe_present
+):
+    launcher = tmp_path / "MAA.exe"
+    launcher.touch()
+    monkeypatch.setattr(
+        manager, "read_installed_release", lambda path: ("v6.23.2", "x64")
+    )
+    monkeypatch.setattr(manager, "has_delegated_update_failure", lambda path: False)
+
+    async def update_maa(path, **kwargs):
+        if not exe_present:
+            launcher.unlink()
+
+    monkeypatch.setattr(manager, "update_maa", update_maa)
+    task = SimpleNamespace(
+        maa_set_path=tmp_path / "config",
+        temp_path=tmp_path / "backup",
+        script_info=SimpleNamespace(
+            set_log=AsyncMock(), info=SimpleNamespace(script_id="test-script")
+        ),
+    )
+    if exe_present:
+        await manager.MaaManager._install_pending_software_update(task, target=target)
+    else:
+        with pytest.raises(manager.MaaUpdateUnsafeError, match=r"MAA\.exe"):
+            await manager.MaaManager._install_pending_software_update(
+                task, target=target
+            )
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("ota_missing", "preferred_downloader"),
-    [(False, "fluxdown"), (True, "builtin"), (True, "fluxdown")],
+    ("package_mode", "ota_missing", "preferred_downloader"),
+    [
+        ("incremental", False, "fluxdown"),
+        ("incremental", True, "builtin"),
+        ("incremental", True, "fluxdown"),
+        ("full", False, "fluxdown"),
+    ],
 )
-async def test_official_ota_from_maarelease_used_for_prefetch_and_download(
-    monkeypatch, tmp_path, ota_missing, preferred_downloader
+async def test_official_package_selection_for_prefetch_and_download(
+    monkeypatch, tmp_path, package_mode, ota_missing, preferred_downloader
 ):
     filename = "MAAComponent-OTA-v6.23.1_v6.23.2-win-x64.zip"
     url = f"https://github.com/MaaAssistantArknights/MaaRelease/releases/download/v6.23.2/{filename}"
@@ -50,7 +90,7 @@ async def test_official_ota_from_maarelease_used_for_prefetch_and_download(
     )
     monkeypatch.setattr(fluxdown, "use_maa_github_update", lambda *args, **kwargs: True)
     config = SimpleNamespace(
-        Update=SimpleNamespace(PackageMode="incremental", Channel="beta")
+        updates=SimpleNamespace(package_mode=package_mode, channel="beta")
     )
     root = tmp_path / "maa"
     config_dir = root / "config"
@@ -80,20 +120,33 @@ async def test_official_ota_from_maarelease_used_for_prefetch_and_download(
     )
 
     [request] = await fluxdown.check_update_download(root, config)
-    assert request.url == url
-    assert request.downloader == "builtin"
+    incremental = package_mode == "incremental"
+    assert request.url == (url if incremental else full_url)
+    assert request.downloader == ("builtin" if incremental else preferred_downloader)
     assert request.key == "maa:github:software:x64"
-    assert request.rid == f"v6.23.2:{filename}"
+    assert request.rid == f"v6.23.2:{filename if incremental else full_name}"
+
+    download = AsyncMock(wraps=fluxdown.download_file)
+    monkeypatch.setattr(fluxdown, "download_file", download)
     prepared = await fluxdown.prepare_maa_fluxdown_update(
         root, config=config, config_dir=config_dir, download_only=True
     )
     try:
         assert isinstance(prepared, fluxdown.PreparedUpdate)
-        assert prepared.package.name == (full_name if ota_missing else filename)
-        expected = [("builtin", url)]
-        if ota_missing:
+        assert prepared.package.name == (
+            filename if incremental and not ota_missing else full_name
+        )
+        expected = [("builtin", url)] if incremental else []
+        if ota_missing or not incremental:
             expected.append((preferred_downloader, full_url))
         assert calls == expected
+        # OTA 返回 404 后，实际下载必须切换到全量包的标识。
+        for call, (_, asset_url) in zip(
+            download.await_args_list, expected, strict=True
+        ):
+            asset = filename if asset_url == url else full_name
+            assert call.kwargs["key"] == request.key
+            assert call.kwargs["rid"] == f"v6.23.2:{asset}"
     finally:
         if isinstance(prepared, fluxdown.PreparedUpdate):
             fluxdown.discard_prepared_update(prepared)

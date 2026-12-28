@@ -61,7 +61,7 @@ _SNAPSHOT_MAX_AGE_HOURS = 72.0
 # 一图流现架构为"静态 COS + 前端本地计算"，旧 API（/stage/t3 等）已 404
 _DEMAND_URL = (
     "https://cdn.jsdelivr.net/gh/Arknights-yituliu/frontend-v2-plus@main"
-    "/src/static/json/operator/character_table_simple.v2.json"
+    "/public/json/operator/character_table_simple.v2.json"
 )
 _MATRIX_URL = "https://cos.yituliu.cn/arknights/stage-drop/matrix.json"
 _STAGE_INFO_URL = "https://backend.yituliu.cn/stage/info"
@@ -907,6 +907,14 @@ def parse_operator_catalog(raw: Mapping[str, Any]) -> list[dict[str, Any]]:
 
 _operator_catalog_tasks: dict[Path, asyncio.Task[list[dict[str, Any]]]] = {}
 _refresh_tasks: dict[Path, asyncio.Task[None]] = {}
+
+
+async def cancel_shared_refreshes() -> None:
+    """单个请求取消时保留共享下载，插件退出时取消并等待所有下载结束。"""
+    tasks = [*_operator_catalog_tasks.values(), *_refresh_tasks.values()]
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
 
 
 def _is_catalog_compatible(operators: object) -> TypeGuard[list[dict[str, Any]]]:

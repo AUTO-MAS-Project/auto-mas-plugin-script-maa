@@ -23,7 +23,6 @@ from typing import Literal
 
 from auto_mas_core import TaskMode
 from auto_mas_core.host.core import Publisher
-from auto_mas_core.host.core_ws import protocol
 from auto_mas_core.host.models_schema import WSTaskConfigDiscardedData, WSTaskNoticeData
 from auto_mas_core.host.task_proxy_helpers import (
     CONFIG_BASE_INDEPENDENT,
@@ -176,9 +175,9 @@ class MaaGuiSession(MaaWorkerContext):
 
     GUI_CLOSE_TIMEOUT = 10.0
 
-    def __init__(self, expander, user, config):
+    def __init__(self, expander, user, config, *, device=None):
         """绑定配置会话账号与查看模式，初始化 GUI 退出和停止保存确认状态。"""
-        super().__init__(expander, user, config)
+        super().__init__(expander, user, config, device=device)
         self.script_config = expander.script_config
         self.accounts = expander.worker_accounts(user, config)
         self.cur_user_item = user
@@ -194,7 +193,7 @@ class MaaGuiSession(MaaWorkerContext):
         self.maa_process_manager = ProcessManager()
         self.wait_event = asyncio.Event()
 
-        maa_root_path = self.script_config.Info.Path
+        maa_root_path = self.script_config.info.path
         if maa_root_path is None:
             raise ValueError("Path未配置，请检查路径设置")
         self.maa_root_path = maa_root_path
@@ -250,7 +249,8 @@ class MaaGuiSession(MaaWorkerContext):
 
         user_id = self.config_user_id
         return (
-            user_id == "Default" or self.accounts[uuid.UUID(user_id)].Info.IfQuickConfig
+            user_id == "Default"
+            or self.accounts[uuid.UUID(user_id)].info.if_quick_config
         )
 
     async def set_maa(self):
@@ -260,11 +260,6 @@ class MaaGuiSession(MaaWorkerContext):
 
         await self.maa_process_manager.close()
         await process.kill_process(self.maa_exe_path)
-
-        # 查看会话的托管级入口：原生目录即所选备份，跳过下发与注入
-        if self.view_only and self.config_user_id == "Default":
-            logger.info("MAA 查看会话跳过配置下发: 原生目录即所选备份")
-            return
 
         # 原生来源会话：安装目录原生配置即现场，MAS 零写入（含归档）；MAA GUI
         # 内的编辑由本体落盘并保留
@@ -392,7 +387,7 @@ class MaaGuiSession(MaaWorkerContext):
         await self.cur_user_item.set_state(status="异常")
         await Publisher.send(
             id=self.task_info.task_id,
-            type=protocol.TASK_CONFIG_DISCARDED,
+            type="task.config.discarded",
             data=WSTaskConfigDiscardedData(reason=reason),
         )
 
@@ -486,7 +481,7 @@ class MaaGuiSession(MaaWorkerContext):
         logger.opt(exception=True).warning(f"脚本设置任务出现异常: {exc}")
         await Publisher.send(
             id=self.task_info.task_id,
-            type=protocol.TASK_NOTICE,
+            type="task.notice",
             data=WSTaskNoticeData(
                 level="error", message=f"脚本设置任务出现异常: {exc}"
             ),

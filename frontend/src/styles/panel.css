@@ -1,0 +1,74 @@
+.maa-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.maa-panel .ant-form-item {
+  margin-bottom: 16px;
+}
+
+/* 对齐 v5.10.0-beta.1：避免 SectionCard 默认 12px 压扁 large 控件与多选标签 */
+.maa-panel :is(.ant-select-lg, .ant-input-lg, .ant-input-number-lg, .ant-btn-lg) {
+  font-size: 14px;
+}
+
+.maa-panel .ant-input-number-lg {
+  border-radius: 8px;
+}
+
+.maa-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.maa-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.maa-hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ant-color-text-secondary);
+}
+
+.maa-result-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 24em;
+  overflow: auto;
+  padding: 8px 12px;
+  border: 1px solid var(--ant-color-border-secondary);
+  border-radius: 8px;
+  background: var(--ant-color-bg-container);
+}
+
+.maa-collapse {
+  background: transparent;
+}
+
+.maa-collapse .ant-collapse-header {
+  align-items: center !important;
+  font-weight: 600;
+}
+
+.maa-number-full {
+  width: 100%;
+}
+
+.maa-table-cell-input {
+  width: 100%;
+  min-width: 110px;
+}
+
+.maa-field-errors {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}

@@ -1,0 +1,55 @@
+{
+  "manifestVersion": 1,
+  "pages": {
+    "script": {
+      "web": {
+        "entry": "script.js",
+        "panelApi": 2,
+        "styles": ["script.css"]
+      }
+    },
+    "user": {
+      "web": {
+        "entry": "user.js",
+        "panelApi": 2,
+        "styles": ["user.css"]
+      }
+    },
+    "cultivation": {
+      "web": {
+        "entry": "cultivation.js",
+        "panelApi": 2,
+        "styles": ["cultivation.css"]
+      }
+    },
+    "plan": {
+      "web": {
+        "entry": "plan.js",
+        "panelApi": 2,
+        "styles": ["plan.css"]
+      }
+    }
+  },
+  "bindings": [
+    {
+      "surface": "script",
+      "scriptType": "MAA",
+      "page": "script"
+    },
+    {
+      "surface": "user",
+      "scriptType": "MAA",
+      "page": "user"
+    },
+    {
+      "surface": "extra",
+      "scriptType": "MAA",
+      "page": "cultivation"
+    },
+    {
+      "surface": "plan",
+      "planType": "MaaPlanConfig",
+      "page": "plan"
+    }
+  ]
+}

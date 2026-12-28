@@ -22,7 +22,7 @@ _item_index_cache: dict[Path, tuple[int, dict[str, Any]]] = {}
 def _load_item_index(script_config: MaaConfig) -> dict[str, Any]:
     """读 MAA 物品资源表 resource/item_index.json（按文件 mtime 缓存）。"""
 
-    root_path = script_config.Info.Path
+    root_path = script_config.info.path
     if root_path is None:
         raise ValueError("Path未配置，请检查路径设置")
     path = root_path / "resource" / "item_index.json"

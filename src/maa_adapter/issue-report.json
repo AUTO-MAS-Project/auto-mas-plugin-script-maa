@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "reports": [
+    {
+      "configType": "MaaConfig",
+      "archivePrefix": "maa",
+      "installationPathField": "Path",
+      "installationFiles": [
+        "debug/gui.log",
+        "debug/asst.log",
+        "debug/gui.bak.log",
+        "debug/asst.bak.log"
+      ],
+      "installationImageDirectories": [
+        "debug/interface"
+      ],
+      "diagnosticImageDirectory": "maa-failure",
+      "displayName": "MAA",
+      "preserveInstallationPaths": true,
+      "requireInstallation": true,
+      "logOnly": true,
+      "hostHistory": "recent-failures"
+    }
+  ]
+}

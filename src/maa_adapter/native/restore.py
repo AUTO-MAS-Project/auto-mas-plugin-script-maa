@@ -70,7 +70,7 @@ logger = get_logger("MAA 配置恢复")
 def _user_guard(ctx: _utils_config_restore.RestoreContext) -> None:
     """恢复守卫：目标账号必须存在，避免把配置恢复进孤儿目录。"""
 
-    if uuid.UUID(ctx.user_id) not in ctx.script_config.UserData:
+    if uuid.UUID(ctx.user_id) not in ctx.script_config.users:
         raise ValueError("MAA 账号不存在，请刷新后重试")
 
 
@@ -82,8 +82,8 @@ async def _set_base(ctx: _utils_config_restore.RestoreContext, base: str) -> Non
     重定向 + 状态切回）。
     """
 
-    user = ctx.script_config.UserData[uuid.UUID(ctx.user_id)]
-    await user.update(type(user).model_validate({"Info": {"Base": base}}))
+    user = ctx.script_config.users[uuid.UUID(ctx.user_id)]
+    await user.update(type(user).model_validate({"info": {"mode": base}}))
 
 
 def _mas_owner(ctx: _utils_config_restore.RestoreContext) -> str | None:
@@ -97,7 +97,7 @@ def _mas_owner(ctx: _utils_config_restore.RestoreContext) -> str | None:
 
     try:
         uid = uuid.UUID(ctx.user_id)
-        base = read_config_base(ctx.script_config.UserData[uid], CONFIG_BASE_SHARED)
+        base = read_config_base(ctx.script_config.users[uid], CONFIG_BASE_SHARED)
     except (ValueError, KeyError, TypeError):
         return None
     if base == CONFIG_BASE_NATIVE:
@@ -108,7 +108,7 @@ def _mas_owner(ctx: _utils_config_restore.RestoreContext) -> str | None:
 def _native_config_path(ctx: _utils_config_restore.RestoreContext) -> Path | None:
     """MAA 安装目录 config/；未配置脚本路径返回 ``None``。"""
 
-    raw = str(ctx.script_config.Info.Path or "").strip()
+    raw = str(ctx.script_config.info.path or "").strip()
     return Path(raw) / "config" if raw else None
 
 
@@ -163,7 +163,7 @@ async def _mas_files(
     return (
         collect_mas_files(
             mas_dir,
-            read_overlay_values(ctx.script_config.UserData[uuid.UUID(ctx.user_id)]),
+            read_overlay_values(ctx.script_config.users[uuid.UUID(ctx.user_id)]),
         )
         or None
     )
@@ -207,7 +207,7 @@ async def _restore_mas(ctx: _utils_config_restore.RestoreContext, ts: str) -> No
     owner = _mas_owner(ctx)
     if owner is None:
         raise ValueError("无法确定该账号的 MAS 配置目录，请刷新后重试")
-    user = ctx.script_config.UserData[uuid.UUID(ctx.user_id)]
+    user = ctx.script_config.users[uuid.UUID(ctx.user_id)]
     restored_overlay = restore_mas_backup(
         ctx.script_id,
         ctx.user_id,
@@ -223,32 +223,32 @@ async def _restore_mas(ctx: _utils_config_restore.RestoreContext, ts: str) -> No
         # 保存会静默覆盖回滚结果
         restored = group_overlay(restored_overlay)
         # 旧备份缺少全部托管开关时恢复为关闭，不继承当前的自动扩充意图。
-        restored.setdefault("Task", {}).setdefault("CultivateAllOwned", False)
-        if task := restored.get("Task"):
+        restored.setdefault("task", {}).setdefault("cultivate_all_owned", False)
+        if task := restored.get("task"):
             # 三段理智的药石额度各自独立、留空即沿用 MAA；旧备份缺字段补 None，
             # 不能拿一个字段的值去填另一个，否则会把库存额度当成养成额度。
             for key in (
-                "DepotMaintainMedicineNumb",
-                "DepotMaintainStoneNumb",
-                "CultivateMedicineNumb",
-                "CultivateStoneNumb",
-                "EventDepotMaintainMedicineNumb",
-                "EventDepotMaintainStoneNumb",
+                "depot_maintain_medicine_numb",
+                "depot_maintain_stone_numb",
+                "cultivate_medicine_numb",
+                "cultivate_stone_numb",
+                "event_depot_maintain_medicine_numb",
+                "event_depot_maintain_stone_numb",
             ):
                 task.setdefault(key, None)
-        if "StaminaPipelineVersion" not in restored.get("Data", {}):
+        if "stamina_pipeline_version" not in restored.get("data", {}):
             # 历史侧车没有新字段：只从该备份恢复旧意图，不能继承当前轮生成的计划。
-            task = restored.setdefault("Task", {})
-            task.setdefault("IfEventDepotMaintain", False)
-            task.setdefault("EventDepotMaintainPlans", "[]")
-            task.setdefault("IfActivityFirst", True)
-            task.setdefault("ActivityStageIndex", 1)
-            task.setdefault("ActivityMedicineNumb", 0)
-            task.setdefault("IfCultivate", False)
-            task.setdefault("CultivateTargets", "[]")
-            task.setdefault("CultivateAutoRaise", False)
-            task.setdefault("IfDepotMaintain", False)
-            task.setdefault("DepotMaintainPlans", "[]")
+            task = restored.setdefault("task", {})
+            task.setdefault("if_event_depot_maintain", False)
+            task.setdefault("event_depot_maintain_plans", "[]")
+            task.setdefault("if_activity_first", True)
+            task.setdefault("activity_stage_index", 1)
+            task.setdefault("activity_medicine_numb", 0)
+            task.setdefault("if_cultivate", False)
+            task.setdefault("cultivate_targets", "[]")
+            task.setdefault("cultivate_auto_raise", False)
+            task.setdefault("if_depot_maintain", False)
+            task.setdefault("depot_maintain_plans", "[]")
             restored, _ = migrate_maa_stamina_pipeline(restored)
         # 恢复已有快照只写回原值，不触发用户保存时的联网补全。
         await user.update(type(user).model_validate(restored), check_visibility=False)
@@ -312,6 +312,7 @@ RESTORE_POOLS = [
     _utils_config_restore.ConfigRestorePool(
         key="mas",
         kind="user",
+        editor_scope="user",
         mas_base="tri_state",
         set_base=_set_base,
         files=_mas_files,
@@ -322,6 +323,7 @@ RESTORE_POOLS = [
     _utils_config_restore.ConfigRestorePool(
         key="native",
         kind="script",
+        editor_scope="user",
         files=_native_files,
         backup_root=_native_root,
         preview=_preview_native,
@@ -333,7 +335,7 @@ RESTORE_POOLS = [
 def restore_service(
     script_id: str, user_id: str, *, force: bool = False
 ) -> _utils_config_restore.ConfigRestoreService:
-    """由 MAA 自行校验配置归属并构造恢复服务，池表不再经过宿主插件声明。"""
+    """为旧 MAA 备份接口校验账号归属并构造同一套恢复服务。"""
     from auto_mas_core import Config
 
     from maa_adapter.config.access import _maa_script_config
