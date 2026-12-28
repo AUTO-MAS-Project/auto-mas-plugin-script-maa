@@ -123,6 +123,11 @@ async def test_official_package_selection_for_prefetch_and_download(
     incremental = package_mode == "incremental"
     assert request.url == (url if incremental else full_url)
     assert request.downloader == ("builtin" if incremental else preferred_downloader)
+    assert request.key == "maa:github:software:x64"
+    assert request.rid == f"v6.23.2:{filename if incremental else full_name}"
+
+    download = AsyncMock(wraps=fluxdown.download_file)
+    monkeypatch.setattr(fluxdown, "download_file", download)
     prepared = await fluxdown.prepare_maa_fluxdown_update(
         root, config=config, config_dir=config_dir, download_only=True
     )
@@ -135,6 +140,13 @@ async def test_official_package_selection_for_prefetch_and_download(
         if ota_missing or not incremental:
             expected.append((preferred_downloader, full_url))
         assert calls == expected
+        # OTA 返回 404 后，实际下载必须切换到全量包的标识。
+        for call, (_, asset_url) in zip(
+            download.await_args_list, expected, strict=True
+        ):
+            asset = filename if asset_url == url else full_name
+            assert call.kwargs["key"] == request.key
+            assert call.kwargs["rid"] == f"v6.23.2:{asset}"
     finally:
         if isinstance(prepared, fluxdown.PreparedUpdate):
             fluxdown.discard_prepared_update(prepared)
