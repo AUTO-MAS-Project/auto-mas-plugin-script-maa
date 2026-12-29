@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from contextlib import ExitStack
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,7 +15,10 @@ from app.models.task import TaskMode
 from maa_runtime import dispatch
 from maa_runtime import runtime as runtime
 
-from maa_adapter.native.diagnostics import failure_config, runtime_config_snapshot
+from maa_adapter.native.diagnostics import (
+    attach_runtime_config,
+    runtime_config_snapshot,
+)
 from maa_adapter.native.task_templates import MAA_GREEN_TICKET_STORE_TASK
 
 
@@ -53,6 +57,66 @@ def test_run_snapshot_excludes_accounts_credentials_and_unrelated_profiles():
         "TimesLimit": 3,
         "StagePlan": ["1-7", "CE-6", "***"],
     }
+
+
+def test_effective_parameters_exclude_secrets_without_changing_baseline():
+    active = {
+        "Gui": {
+            "ConnectSettings": {"Address": "private-device"},
+            "ExternalNotification": {
+                "Qmsg": {"Key": "private-key"},
+                "Webhook": {"Headers": {"X-Custom": "private-header"}},
+            },
+        },
+        "TaskQueue": [
+            {
+                "TaskType": "Infrast",
+                "PlanSelect": 2,
+                "DormThreshold": 35,
+                "UsesOfDrones": "Money",
+                "Filename": "private-plan",
+                "RoomList": [
+                    {"Room": 1, "IsEnabled": True, "GitHubTOKEN": "private-token"}
+                ],
+            },
+            {
+                "TaskType": "Recruit",
+                "Level4Time": 540,
+                "RefreshLevel3": False,
+                "Level3PreferTags": ["先锋干员", "近战位"],
+            },
+            {
+                "TaskType": "Mall",
+                "Shopping": True,
+                "CreditFightFormation": 3,
+                "FirstList": "招聘许可;龙门币",
+                "BlackList": "家具零件",
+                "AccountId": 123456,
+            },
+        ],
+    }
+    config = {
+        "Configurations": {"Default": active, "private-other": {}},
+        "Update": {"mirrorchyanCDK": "private-cdk"},
+    }
+    original = json.dumps(config)
+    snapshot = runtime_config_snapshot(config)
+    assert json.dumps(config) == original
+    assert b"private" not in snapshot
+    infra, recruit, mall = json.loads(snapshot)["Configurations"]["Default"][
+        "TaskQueue"
+    ]
+    assert (infra["PlanSelect"], infra["DormThreshold"], infra["UsesOfDrones"]) == (
+        2,
+        35,
+        "Money",
+    )
+    assert infra["RoomList"] == [{"Room": 1, "IsEnabled": True}]
+    assert recruit["Level4Time"] == 540 and recruit["RefreshLevel3"] is False
+    assert recruit["Level3PreferTags"] == ["先锋干员", "近战位"]
+    assert mall["Shopping"] is True and mall["CreditFightFormation"] == 3
+    assert mall["FirstList"] == "招聘许可;龙门币" and mall["BlackList"] == "家具零件"
+    assert "AccountId" not in mall
 
 
 def test_snapshot_identifies_builtin_tasks_without_exposing_custom_names():
@@ -97,7 +161,10 @@ def test_diagnostic_io_failure_still_allows_history(monkeypatch):
         message="失败",
         logs="original log",
     )
-    with failure_config(record, b"{}"):
+    with ExitStack() as files:
+        attach_runtime_config(
+            files, record, {"Configurations": {"Default": {"Gui": {}}}}
+        )
         assert record.logs == "original log" and not record.attachments
 
 
@@ -447,7 +514,7 @@ async def test_auto_proxy_through_real_dispatch(
     assert runtime.user.data.proxy_times == (1 if outcome == "success" else 0)
     assert runtime.record_history.await_count == count
     if outcome == "error":
-        image, *videos, diagnostic = runtime.record_history.await_args.args[
+        image, diagnostic, *videos = runtime.record_history.await_args.args[
             0
         ].attachments
         assert (diagnostic.kind, diagnostic.display_name) == (
@@ -479,7 +546,8 @@ async def test_auto_proxy_through_real_dispatch(
             assert not videos
     else:
         replay.assert_not_awaited()
-        assert not diagnostics
+        assert len(diagnostics) == (count if outcome == "success" else 0)
+        assert all(not source.exists() for source, _ in diagnostics)
     assert all(
         call.args[0].status == outcome
         for call in runtime.record_history.await_args_list
@@ -540,3 +608,184 @@ async def test_optional_replay_faults_do_not_replace_task_result(monkeypatch):
     assert await auto._failure_replay() is None
     with pytest.raises(asyncio.CancelledError):
         await auto._failure_replay()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("scenario", "native_log", "expected_status", "expected_attempts", "managed"),
+    [
+        pytest.param(
+            "child-warning",
+            "任务出错: 访问好友\n完成任务: 信用收支\n完成任务: 领取奖励\n任务已全部完成！",
+            "success",
+            1,
+            False,
+            id="native-child-warning",
+        ),
+        pytest.param(
+            "child-warning",
+            "完成任务: 开始唤醒\n任务出错: 访问好友\n完成任务: 信用收支\n完成任务: 领取奖励\n任务已全部完成！",
+            "success",
+            1,
+            True,
+            id="managed-child-warning",
+        ),
+        pytest.param(
+            "native-failure",
+            "任务出错: 领取奖励\n任务已结束，以下任务出现错误: 领取奖励",
+            "error",
+            1,
+            False,
+            id="native-failure",
+        ),
+        pytest.param(
+            "managed-unfinished",
+            "完成任务: 开始唤醒\n完成任务: 信用收支\n任务已全部完成！",
+            "error",
+            2,
+            True,
+            id="managed-unfinished",
+        ),
+        pytest.param(
+            "connection-failure",
+            "未检测到任何模拟器",
+            "error",
+            2,
+            False,
+            id="connection-failure",
+        ),
+    ],
+)
+async def test_native_result_precedes_child_warnings(
+    runtime,
+    monkeypatch,
+    scenario,
+    native_log,
+    expected_status,
+    expected_attempts,
+    managed,
+):
+    """CNB #300: native success may follow a child warning; keep actual failures."""
+    from app.core import Notify
+
+    from maa_adapter.tasks import auto_proxy
+
+    # Same controlled stage-service boundary as test_series_dispatch.
+    monkeypatch.setattr(
+        auto_proxy.stage_service, "get_stage_info", AsyncMock(return_value={})
+    )
+    monkeypatch.setattr(
+        auto_proxy.stage_service, "get_stage", AsyncMock(return_value="{}")
+    )
+    runtime.script.run.run_times_limit = 2
+    runtime.script.run.if_check_game_update = False
+    runtime.script.run.failure_replay_enabled = True
+    runtime.script.run.task_transition_method = "ExitEmulator"
+    if managed:
+        # A real managed shared configuration with three explicitly enabled tasks.
+        shared = Config.data_path / str(runtime.sid) / "Default" / "ConfigFile"
+        shared.mkdir(parents=True, exist_ok=True)
+        for name, contents in runtime.original.items():
+            (shared / name).write_bytes(contents)
+        runtime.user.info.mode = "shared"
+        runtime.user.info.if_quick_config = True
+        for task, field in auto_proxy.MAA_TASK_ENABLED_FIELDS.items():
+            setattr(runtime.user.task, field, task in {"StartUp", "Mall", "Award"})
+        runtime.user.task.if_green_ticket_store = False
+        runtime.user.task.annihilation = "Close"
+        await runtime.user.commit()
+    await runtime.script.commit()
+
+    replay = AsyncMock(
+        return_value=SimpleNamespace(
+            path=runtime.install / "failure.mp4", archive_mode="copy"
+        )
+    )
+    lookup = auto_proxy.Plugin.services.get
+    monkeypatch.setattr(
+        auto_proxy.Plugin.services,
+        "get",
+        lambda name, *args: (
+            replay if name == "obs.save_replay" else lookup(name, *args)
+        ),
+    )
+    monkeypatch.setattr(
+        auto_proxy.AutoProxyTask,
+        "_capture_failure_shot",
+        AsyncMock(return_value=runtime.install / "failure.png"),
+    )
+    monkeypatch.setattr(
+        auto_proxy,
+        "prepare_screenshot_images",
+        AsyncMock(return_value=[]),
+    )
+
+    class Process(runtime.process):
+        async def is_running(self):
+            return True
+
+    class Monitor:
+        def __init__(self, interval, fmt, callback, **kwargs):
+            self.callback = callback
+
+        async def start_monitor_file(self, *args, **kwargs):
+            # LogMonitor callbacks carry the accumulated current-attempt log.
+            content = []
+            for line in native_log.splitlines(keepends=True):
+                content.append(line)
+                await self.callback(list(content), datetime.now().astimezone())
+            runtime.started.set()
+
+        async def stop(self):
+            pass
+
+    monkeypatch.setattr(auto_proxy, "ProcessManager", Process)
+    monkeypatch.setattr(auto_proxy, "LogMonitor", Monitor)
+
+    execution = await dispatch(runtime, TaskMode.AUTO_PROXY)
+    await asyncio.wait_for(execution.accomplish.wait(), timeout=20)
+    assert execution.error is None
+    script = next(iter(execution.task_info.scripts.values()))
+    user = next(iter(script.users.values()))
+    notices = [
+        call.args[0]
+        for call in Notify.send_notice.await_args_list
+        if "出现异常" in call.args[0].title
+    ]
+    history = [call.args[0] for call in runtime.record_history.await_args_list]
+    assert (
+        execution.task_info.info.status,
+        len(runtime.opened),
+        runtime.emulator.open.await_count,
+        len(notices),
+        replay.await_count,
+        runtime.user.data.proxy_times,
+    ) == (
+        expected_status,
+        expected_attempts,
+        expected_attempts,
+        0 if expected_status == "success" else expected_attempts,
+        0 if expected_status == "success" else 1,
+        int(expected_status == "success"),
+    ), (scenario, user.result, [(r.status, r.message) for r in history])
+    assert len(history) == expected_attempts
+    assert all(item.status == expected_status for item in history)
+    if expected_status == "error":
+        assert any(item.role == "failure_replay" for item in history[-1].attachments)
+        assert not any(
+            item.role == "failure_replay"
+            for record in history[:-1]
+            for item in record.attachments
+        )
+    else:
+        assert [item.role for item in history[0].attachments] == ["effective_config"]
+    report = Notify.push_proxy_result.await_args.kwargs["report"]
+    assert (report.completed_count, report.uncompleted_count) == (
+        int(expected_status == "success"),
+        int(expected_status == "error"),
+    )
+    assert not runtime.user.is_locked and not runtime.script.is_locked
+    assert {
+        name: (runtime.install / "config" / name).read_bytes()
+        for name in runtime.original
+    } == runtime.original

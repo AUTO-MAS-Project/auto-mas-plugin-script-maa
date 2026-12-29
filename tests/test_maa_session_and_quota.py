@@ -158,6 +158,12 @@ async def test_retry_waits_for_fresh_logs(runtime, monkeypatch, retry_status):
             )
             assert retry.data["sanity"].value == 5
             replay.assert_awaited_once_with()
+        elif expected == "success":
+            (config,) = retry.attachments
+            assert config.role == "effective_config"
+            assert snapshots[retry.time] == 2
+            assert not config.path.exists()
+            replay.assert_not_awaited()
         else:
             assert not retry.attachments
             replay.assert_not_awaited()

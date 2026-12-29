@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "auto-mas-maa-adapter"
-version = "2.0.4"
+version = "2.0.5"
 description = "MAA specialized script adapter"
 readme = { file = "README.md", content-type = "text/markdown" }
 requires-python = ">=3.12,<3.13"
@@ -18,10 +18,10 @@ keywords = [
 dependencies = ["auto-mas-core>=5.10.0b4,<5.11", "auto-mas-signflow>=1.0.0,<2"]
 
 [project.urls]
-Changelog = "https://github.com/AUTO-MAS-Project/auto-mas-plugin-script-maa/blob/master/CHANGELOG.md"
+Changelog = "https://github.com/AUTO-MAS-Project/auto-mas-plugin-script-maa/blob/main/CHANGELOG.md"
 Homepage = "https://github.com/AUTO-MAS-Project/auto-mas-plugin-script-maa"
 Repository = "https://github.com/AUTO-MAS-Project/auto-mas-plugin-script-maa"
-Documentation = "https://github.com/AUTO-MAS-Project/auto-mas-plugin-script-maa/blob/master/README.md"
+Documentation = "https://github.com/AUTO-MAS-Project/auto-mas-plugin-script-maa/blob/main/README.md"
 Issues = "https://github.com/AUTO-MAS-Project/auto-mas-plugin-script-maa/issues"
 
 [tool.setuptools.packages.find]

@@ -1,9 +1,8 @@
-"""失败历史只留本轮托管的诊断字段，原生配置可能包含账号、通知密钥和命令行。"""
+"""成功与失败历史只留本轮托管的诊断字段，原生配置可能包含账号、通知密钥和命令行。"""
 
 import json
 import re
-from collections.abc import Iterator
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -54,6 +53,8 @@ def _task_options(task: dict) -> dict:
         result["CustomTaskName"] = MAA_GREEN_TICKET_STORE_TASK["CustomTaskName"]
     else:
         result["TaskType"] = "***"
+    if isinstance(kind, str) and kind in _TASK_TEXT:
+        result.update(_task_parameters(task))
     if kind == "Fight" and isinstance(task.get("StagePlan"), list):
         # 自定义关卡和外部文件名不属于诊断信息。
         result["StagePlan"] = [
@@ -68,8 +69,59 @@ def _task_options(task: dict) -> dict:
     return result
 
 
+# 自由文本只保留这三类任务的业务取值。外部通知、自定义任务、连接配置等
+# 不属于这个范围，尤其不能只靠宿主脱敏未知名称的请求头。
+_TASK_TEXT = {
+    "Infrast": {
+        "Mode",
+        "UsesOfDrones",
+        "Room",
+        "FiammettaTarget1",
+        "FiammettaTarget2",
+        "FiammettaTarget3",
+    },
+    "Recruit": {"Level3PreferTags", "PreserveTagList"},
+    "Mall": {"FirstList", "BlackList"},
+}
+
+
+def _task_parameters(task: dict) -> dict:
+    """复制有效任务参数，不在回写基线上删键，嵌套的更新凭据也不落盘。"""
+    text_fields = _TASK_TEXT[task["TaskType"]]
+
+    def copy_fields(source: dict) -> dict:
+        result = {}
+        for key, value in source.items():
+            if key.casefold() in {"githubtoken", "mirrorchyancdk"}:
+                continue
+            if re.search(
+                r"account|address|token|password|secret|key|path|filename|notification|webhook|header|remotecontrol",
+                key,
+                re.I,
+            ):
+                continue
+            if isinstance(value, (bool, int, float)):
+                result[key] = value
+            elif key == "RoomList" and isinstance(value, list):
+                result[key] = [
+                    copy_fields(room) for room in value if isinstance(room, dict)
+                ]
+            elif key in text_fields:
+                # 不收录文件位置、网址或带赋值的自由文本。
+                items = value if isinstance(value, list) else [value]
+                if all(
+                    isinstance(item, str)
+                    and re.fullmatch(r"[\w ,，;；|、·+\-()（）]*", item)
+                    for item in items
+                ):
+                    result[key] = value
+        return result
+
+    return copy_fields(task)
+
+
 def runtime_config_snapshot(config: dict) -> bytes:
-    """下发成功时立刻序列化，不引用后续尝试会修改或还原的配置对象。"""
+    """从已下发的基线生成独立附件，不在原始配置上修改或删除字段。"""
     active = config["Configurations"]["Default"]
     gui = active["Gui"]
     snapshot = _options(config, "ConfigVersion")
@@ -108,28 +160,23 @@ def runtime_config_snapshot(config: dict) -> bytes:
     return json.dumps(snapshot, ensure_ascii=False, indent=2).encode("utf-8")
 
 
-@contextmanager
-def failure_config(record: HistoryWrite, snapshot: bytes | None) -> Iterator[None]:
-    """只在历史服务复制附件期间落盘。写附件失败时仍须提交原来的日志和截图。"""
-    if record.status != "error" or snapshot is None:
-        yield
-        return
-    with ExitStack() as files:
-        try:
-            directory = files.enter_context(
-                TemporaryDirectory(prefix="maa-history-", ignore_cleanup_errors=True)
+def attach_runtime_config(files: ExitStack, record: HistoryWrite, config: dict) -> None:
+    """临时文件由本次收尾持有，直至历史服务复制完毕或收尾异常退出。"""
+    try:
+        snapshot = runtime_config_snapshot(config)
+        directory = files.enter_context(
+            TemporaryDirectory(prefix="maa-history-", ignore_cleanup_errors=True)
+        )
+        path = Path(directory) / "gui.new.json"
+        path.write_bytes(snapshot)
+        record.attachments.append(
+            HistoryAttachmentInput(
+                path=path,
+                kind="diagnostic",
+                role="effective_config",
+                display_name=path.name,
+                archive_mode="copy",
             )
-            path = Path(directory) / "gui.new.json"
-            path.write_bytes(snapshot)
-            record.attachments.append(
-                HistoryAttachmentInput(
-                    path=path,
-                    kind="diagnostic",
-                    role="effective_config",
-                    display_name=path.name,
-                    archive_mode="copy",
-                )
-            )
-        except OSError:
-            logger.warning("MAA 运行配置附件写入失败，继续保存历史")
-        yield
+        )
+    except (OSError, KeyError, TypeError, ValueError, AttributeError):
+        logger.warning("MAA 运行配置附件生成失败，继续保存日志和截图")
