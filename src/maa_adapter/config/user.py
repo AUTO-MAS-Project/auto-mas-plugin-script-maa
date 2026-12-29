@@ -46,7 +46,7 @@ from auto_mas_core.host.task_proxy_helpers import (
 )
 from auto_mas_core.host.utils import UTC4, is_remote_request, process_platform
 from auto_mas_core.host.utils import constants as _utils_constants
-from pydantic import Field, model_validator
+from pydantic import AfterValidator, Field, model_validator
 
 from maa_adapter.config.fields import DepotQuotaNumb, SeriesNumbValue, StageCode
 from maa_adapter.config.migration import migrate_maa_stamina_pipeline
@@ -99,6 +99,13 @@ def _tag_remained_days(config: Any) -> dict:
         ),
         "color": tag_color,
     }
+
+
+def _cultivate_revision(value: str) -> str:
+    revision = json.loads(value).get("revision")
+    if type(revision) is not int or revision < 0:
+        raise ValueError("养成目标编辑版本必须是非负整数")
+    return json.dumps({"revision": revision}, separators=(",", ":"))
 
 
 class MaaUserConfig(UserEntry):
@@ -209,6 +216,10 @@ class MaaUserConfig(UserEntry):
             default_factory=lambda: "",
             description="养成接管提示（注入时写入，供前端展示接管态；空 = 未接管）",
         )
+
+        cultivate_target_result: Annotated[
+            dict[str, str], ui(visibility=UiVisibility.DISABLE)
+        ] = Field(default_factory=dict, description="执行产生的养成目标同步结果")
 
         custom_infrast: Annotated[
             JsonDictString,
@@ -551,6 +562,14 @@ class MaaUserConfig(UserEntry):
             JsonListString, legacy(group="Task", name="CultivateTargets")
         ] = Field(default_factory=lambda: "[]", description="干员养成目标")
 
+        # Like cultivate_targets, this is user-owned JSON input, not a task
+        # result. It changes only when the target editor makes a real edit.
+        cultivate_target_revision: Annotated[
+            JsonDictString, AfterValidator(_cultivate_revision)
+        ] = Field(
+            default_factory=lambda: '{"revision":0}', description="养成目标编辑版本"
+        )
+
         depot_maintain_plans: Annotated[
             JsonListString, legacy(group="Task", name="DepotMaintainPlans")
         ] = Field(
@@ -798,13 +817,83 @@ class MaaUserConfig(UserEntry):
             return ""
         return str(resolve_user_config_dir(script, self, data_path=Config.data_path))
 
+    def _cultivate_target_basis(self) -> dict[str, str]:
+        """Bind the remaining-target result to the original settings and account."""
+        return {
+            "source": self.task.cultivate_targets,
+            "revision": self.task.cultivate_target_revision,
+            "server": self.info.server,
+            "player": self.info.id,
+            "account": self.task.cultivate_skland_account,
+            "role": self.task.cultivate_skland_uid,
+        }
+
+    def effective_cultivate_targets(self) -> str:
+        result = self.data.cultivate_target_result
+        if all(
+            result.get(key) == value
+            for key, value in self._cultivate_target_basis().items()
+        ):
+            return result.get("remaining", self.task.cultivate_targets)
+        return self.task.cultivate_targets
+
+    async def record_cultivate_targets(self, remaining: list[dict]) -> None:
+        """Task execution updates only the result; the user's Task input stays intact."""
+        result = {
+            **self._cultivate_target_basis(),
+            "remaining": json.dumps(remaining, ensure_ascii=False),
+        }
+        if self.data.cultivate_target_result == result:
+            return
+        self.data.cultivate_target_result = result
+        await self.commit()
+
+    async def _update_user_inputs(self, other: Self, *, check_visibility: bool) -> None:
+        # An explicit target save (even equal to the original) or a change of
+        # account identity starts a new plan. Full trusted restores may supply
+        # their own matching result; ordinary user edits cannot write it.
+        revision_edited = "cultivate_target_revision" in other.task.model_fields_set
+        if (
+            revision_edited
+            and check_visibility
+            and (
+                json.loads(other.task.cultivate_target_revision)["revision"]
+                <= json.loads(self.task.cultivate_target_revision)["revision"]
+            )
+        ):
+            raise ValueError("养成目标已经修改，请重新读取后再编辑")
+        reset = (
+            revision_edited
+            or "cultivate_targets" in other.task.model_fields_set
+            or any(
+                getattr(other.__dict__[group], field)
+                != getattr(self.__dict__[group], field)
+                for group, field in (
+                    ("info", "server"),
+                    ("info", "id"),
+                    ("task", "cultivate_skland_account"),
+                    ("task", "cultivate_skland_uid"),
+                )
+                if group in other.model_fields_set
+                and field in other.__dict__[group].model_fields_set
+            )
+        )
+        await super().update(other, check_visibility=check_visibility)
+        if (
+            reset
+            and self.data.cultivate_target_result
+            and "cultivate_target_result" not in other.data.model_fields_set
+        ):
+            self.data.cultivate_target_result = {}
+            await self.commit()
+
     async def update(
         self, other: ConfigEntry, *, check_visibility: bool = True
     ) -> None:
         """在插件内准备用户保存所需数据，再通过既有配置更新入口提交并执行信号联动。"""
         if not check_visibility or "task" not in other.model_fields_set:
             async with config_manager.transaction():
-                await super().update(
+                await self._update_user_inputs(
                     cast(Self, other), check_visibility=check_visibility
                 )
             return
@@ -823,7 +912,7 @@ class MaaUserConfig(UserEntry):
         async with config_manager.transaction():
             if guard is not None:
                 guard()
-            await super().update(
+            await self._update_user_inputs(
                 type(self).model_validate(data), check_visibility=check_visibility
             )
 

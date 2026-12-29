@@ -53,6 +53,7 @@ export const getDefaultMAAUserData = () => ({
     if_activity_first: false,
     activity_stage_index: 1,
     cultivate_targets: '[]',
+    cultivate_target_revision: '{"revision":0}',
     cultivate_auto_raise: false,
     cultivate_all_owned: false,
     cultivate_skip_during_activity: false,

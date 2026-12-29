@@ -101,7 +101,7 @@ async def prepare_user_update(
                 # 写入方持有短保护范围后再读目标，保留同步和等待期间的手工保存。
                 raw_targets = json.loads(
                     task_patch.get(
-                        "cultivate_targets", user_config.task.cultivate_targets
+                        "cultivate_targets", user_config.effective_cultivate_targets()
                     )
                 )
                 task_patch["cultivate_targets"] = json.dumps(
@@ -114,7 +114,9 @@ async def prepare_user_update(
             guard = finish_owned_update
         notice = takeover_notice_patch_value(
             task_patch.get("if_cultivate", user_config.task.if_cultivate),
-            task_patch.get("cultivate_targets", user_config.task.cultivate_targets),
+            task_patch.get(
+                "cultivate_targets", user_config.effective_cultivate_targets()
+            ),
         )
         if notice is not None:
             data.setdefault("data", {})["cultivate_notice"] = notice

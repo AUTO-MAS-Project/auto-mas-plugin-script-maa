@@ -321,3 +321,64 @@ async function checkBindingPreview() {
     }
 }
 await checkBindingPreview();
+
+async function checkCultivateTargetProjection() {
+    const original = '[{"operator_id":"achieved"}]';
+    const remaining = '[]';
+    const task = {
+        cultivate_targets: original, cultivate_target_revision: '{"revision":0}', cultivate_skland_account: "binding", cultivate_skland_uid: "role"
+    };
+    const info = { id: "player", server: "Official" };
+    const result = { source: original, revision: task.cultivate_target_revision, remaining, server: info.server, player: info.id, account: "binding", role: "role" };
+    const originalValues = { info, task, data: { cultivate_target_result: result } };
+    const values = ref(originalValues);
+    const changes: any[] = [];
+    let reject = true;
+    const panel = {
+        values,
+        target: { scriptId: "s", userId: "u" },
+        configRevision: ref(1),
+        locked: ref(false), busy: ref(false), notify() {},
+        async saveConfig(patch: any[], phase: string) {
+            changes.push(...patch)
+            if (reject) return { ok: false, message: "rejected" }
+            values.value = { ...originalValues, task: { ...task, cultivate_targets: patch[0].value, cultivate_target_revision: patch[1].value }, data: { cultivate_target_result: {} as typeof result } }
+            return { ok: true }
+        }
+    } as any;
+    let form!: ReturnType<typeof useMaaUserForm>;
+    const app = renderer.createApp(defineComponent({
+        setup() { form = useMaaUserForm(panel); return () => h("div") }
+    }));
+    app.mount({});
+    try {
+        assert.equal(form.formData.task.cultivate_targets, remaining);
+        assert.equal(values.value.task.cultivate_targets, original);
+        assert.equal(await form.handleFieldSave("task.cultivate_targets", original), false);
+        assert.equal(form.formData.task.cultivate_targets, remaining);
+        assert.deepEqual(changes, [
+            { group: "task", field: "cultivate_targets", value: original },
+            { group: "task", field: "cultivate_target_revision", value: '{"revision":1}' }
+        ]);
+        // Different role and different desired draft never show another plan's result.
+        values.value.task.cultivate_skland_uid = "changed";
+        await nextTick();
+        assert.equal(form.formData.task.cultivate_targets, original);
+        values.value.task.cultivate_skland_uid = "role";
+        values.value.task.cultivate_targets = '[{"operator_id":"new"}]';
+        await nextTick();
+        assert.equal(form.formData.task.cultivate_targets, '[{"operator_id":"new"}]');
+        values.value.task.cultivate_targets = original;
+        await nextTick();
+        assert.equal(form.formData.task.cultivate_targets, remaining);
+        reject = false;
+        assert.equal(await form.handleFieldSave("task.cultivate_targets", remaining), true);
+        assert.equal(changes.length, 2);
+        assert.equal(await form.handleFieldSave("task.cultivate_targets", original), true);
+        await nextTick();
+        assert.equal(form.formData.task.cultivate_targets, original);
+    } finally {
+        app.unmount();
+    }
+}
+await checkCultivateTargetProjection();

@@ -440,6 +440,8 @@ async def test_cultivation_progress_source_in_routine_queue(
     source, tmp_path, monkeypatch, plan_registry, no_stage_service
 ):
     """同步失败与未绑定共用本账号档案；收尾只有本轮观测才能确认达成。"""
+    from app.config.task_fields import _task_writes
+
     from maa_adapter.config.user import MaaUserConfig
     from maa_adapter.cultivate.service import DepotCultivateService
     from maa_adapter.cultivate.types import (
@@ -505,7 +507,8 @@ async def test_cultivation_progress_source_in_routine_queue(
             '{"own_opers": [{"id":"char_1","elite":0},{"id":"char_2","elite":1}]}'
         )
 
-    gui = await _dispatch(stub)
+    with _task_writes(user):
+        gui = await _dispatch(stub)
     tasks = [t for t in gui["Configurations"]["Default"]["TaskQueue"] if t["IsEnable"]]
     (update,) = [t for t in tasks if t["TaskType"] == "UserDataUpdate"]
     assert update["UpdateOperBox"] is (source != "synced")
@@ -517,14 +520,16 @@ async def test_cultivation_progress_source_in_routine_queue(
         for plan in t["PlanList"]
     ]
     assert [p["DropId"] for p in plans] == ([] if source == "missing" else ["rock"])
-    assert json.loads(user.task.cultivate_targets)[1] == skill
+    assert json.loads(user.task.cultivate_targets) == [elite, skill]
+    assert json.loads(user.effective_cultivate_targets())[1] == skill
     if source == "synced":
         # 首次同步正常且更新数据已完成，补跑公招时同步失败也不得重刷。
         fetch.return_value = None
         stub._non_sanity_retry = True
         stub.task_dict[update["Name"]] = False
         stub.task_dict["Recruit"] = True
-        retry = await _dispatch(stub)
+        with _task_writes(user):
+            retry = await _dispatch(stub)
         enabled = {
             t["TaskType"]
             for t in retry["Configurations"]["Default"]["TaskQueue"]
@@ -535,22 +540,111 @@ async def test_cultivation_progress_source_in_routine_queue(
     if source == "failed":
         # 下轮恢复后优先使用森空岛，不沿用上一轮的回退状态。
         fetch.return_value = ({"char_1": Progression(1, 1, {}, {})}, 2)
-        gui = await _dispatch(stub)
+        with _task_writes(user):
+            gui = await _dispatch(stub)
         queue = gui["Configurations"]["Default"]["TaskQueue"]
         (update,) = [t for t in queue if t["TaskType"] == "UserDataUpdate"]
         assert not update["UpdateOperBox"]
         assert not any(
             t["TaskType"] == "DepotMaintain" and t["IsEnable"] for t in queue
         )
-        assert json.loads(user.task.cultivate_targets) == [skill]
+        assert json.loads(user.task.cultivate_targets) == [elite, skill]
+        assert json.loads(user.effective_cultivate_targets()) == [skill]
         assert user.task.cultivate_skland_uid == "123"
         return
 
     archive.write_text('{"own_opers": [{"id":"char_1","name":"A","elite":1}]}')
     stub._cultivate_collected_depot = True
-    await AutoProxyTask._finish_cultivate_round(stub)
-    assert len(json.loads(user.task.cultivate_targets)) == 2
+    with _task_writes(user):
+        await AutoProxyTask._finish_cultivate_round(stub)
+    assert len(json.loads(user.effective_cultivate_targets())) == 2
     stub._cultivate_collected_oper_box = True
-    await AutoProxyTask._finish_cultivate_round(stub)
-    assert json.loads(user.task.cultivate_targets) == [skill]
+    with _task_writes(user):
+        await AutoProxyTask._finish_cultivate_round(stub)
+    assert json.loads(user.task.cultivate_targets) == [elite, skill]
+    assert json.loads(user.effective_cultivate_targets()) == [skill]
     assert user.task.cultivate_skland_uid == ("" if source == "unbound" else "123")
+
+
+@pytest.mark.asyncio
+async def test_all_owned_targets_are_generated_in_the_result_only(
+    tmp_path, monkeypatch, plan_registry, no_stage_service
+):
+    from app.config.task_fields import _task_writes
+
+    from maa_adapter.config.user import MaaUserConfig
+    from maa_adapter.cultivate.service import DepotCultivateService
+    from maa_adapter.cultivate.types import (
+        CultivateDataSet,
+        DemandEntry,
+        DropEntry,
+        Progression,
+        StageMeta,
+    )
+    from maa_adapter.tasks import auto_proxy
+
+    plan_registry("1")
+    stub = _make_stub("1", "Official")
+    user = stub.cur_user_config = MaaUserConfig.build(file=tmp_path / "owned.yaml")
+    await user.activate()
+    user.stage.stage_mode = "plan-uid"
+    user.task.if_cultivate = True
+    user.task.if_depot_maintain = False
+    user.task.if_event_depot_maintain = False
+    user.task.cultivate_all_owned = True
+    user.task.cultivate_skland_account = "group"
+    user.task.cultivate_skland_uid = "123"
+    await user.commit()
+    original = user.task.cultivate_targets
+    stub._missing_task_source_warned = set()
+    stub._cultivate_achievement_summary = []
+    stub._cultivate_collected_oper_box = False
+    stub._cultivate_collected_depot = False
+    stub._cultivate_archive_dir = lambda: tmp_path
+    stub._set_cultivate_notice = AutoProxyTask._set_cultivate_notice.__get__(stub)
+    stub._prepare_cultivate_injection = (
+        AutoProxyTask._prepare_cultivate_injection.__get__(stub)
+    )
+    stub._prepare_auto_cultivate_injection = (
+        AutoProxyTask._prepare_auto_cultivate_injection.__get__(stub)
+    )
+    monkeypatch.setattr(auto_proxy.Publisher, "send", AsyncMock())
+    monkeypatch.setattr(
+        auto_proxy.maa_api,
+        "get_cultivate_skland_progression",
+        AsyncMock(return_value=({"char_owned": Progression.default()}, 1)),
+    )
+    dataset = CultivateDataSet(
+        demands={"char_owned": (DemandEntry("elite", "", 1, {"rock": 3}),)},
+        drops=(DropEntry("stage", "rock", 1, 0, None),),
+        stages={"stage": StageMeta("stage", "1-7", 6, None)},
+        recipes=(),
+        material_class={"rock": "farmable"},
+    )
+    service = DepotCultivateService(dataset_loader=AsyncMock(return_value=dataset))
+    monkeypatch.setattr(
+        service,
+        "operator_catalog",
+        AsyncMock(
+            return_value=[{"value": "char_owned", "maxElite": 1, "maxSkillLevel": 1}]
+        ),
+    )
+    monkeypatch.setattr(auto_proxy, "depot_cultivate_service", service)
+    (tmp_path / "DepotData.json").write_text('{"data": {}, "syncTime": 1}')
+    with _task_writes(user):
+        gui = await _dispatch(stub)
+    assert _fight_task(gui)["IsEnable"]
+    assert user.task.cultivate_targets == original
+    result = json.loads(user.effective_cultivate_targets())
+    assert [row["operator_id"] for row in result] == ["char_owned"]
+    assert any(
+        task.get("TaskType") == "DepotMaintain" and task["IsEnable"]
+        for task in gui["Configurations"]["Default"]["TaskQueue"]
+    )
+    # Disabling automatic additions is a switch, not a request to erase
+    # already generated unfinished targets.
+    await user.update(
+        MaaUserConfig.model_validate({"task": {"cultivate_all_owned": False}})
+    )
+    assert json.loads(user.effective_cultivate_targets()) == result
+    assert user.task.cultivate_targets == original

@@ -892,7 +892,7 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
             return
         self._cultivate_progress_synced = False
         try:
-            raw_targets = json.loads(self.cur_user_config.task.cultivate_targets)
+            raw_targets = json.loads(self.cur_user_config.effective_cultivate_targets())
             targets = parse_cultivate_targets(raw_targets)
             if not targets:
                 self._cultivate_collected_depot = False
@@ -963,10 +963,7 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
                     updated_targets=updated,
                     deferred_targets=deferred,
                 )
-                self.cur_user_config.task.cultivate_targets = json.dumps(
-                    merged_payload, ensure_ascii=False
-                )
-                await self.cur_user_config.commit()
+                await self.cur_user_config.record_cultivate_targets(merged_payload)
                 # 最后一个目标达成被移除后目标清空：接管已不可能，残留的接管
                 # 提示要一并清掉——这条路不经过账号配置写入漏斗
                 if not merged_payload:
@@ -1018,7 +1015,7 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
         self._cultivate_progress_synced = False
         raw_targets: list
         try:
-            raw_targets = json.loads(self.cur_user_config.task.cultivate_targets)
+            raw_targets = json.loads(self.cur_user_config.effective_cultivate_targets())
         except (TypeError, ValueError):
             raw_targets = []
         notice = takeover_notice_patch_value(
@@ -1074,10 +1071,7 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
                 )
                 if merged_targets != raw_targets:
                     raw_targets = merged_targets
-                    self.cur_user_config.task.cultivate_targets = json.dumps(
-                        raw_targets, ensure_ascii=False
-                    )
-                    await self.cur_user_config.commit()
+                    await self.cur_user_config.record_cultivate_targets(raw_targets)
             original_targets = parse_cultivate_targets(raw_targets)
             context = ProviderContext(
                 maa_data_dir=self._cultivate_archive_dir(),
@@ -1163,10 +1157,7 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
                 updated_targets=updated_targets,
                 deferred_targets=deferred,
             )
-            self.cur_user_config.task.cultivate_targets = json.dumps(
-                merged_payload, ensure_ascii=False
-            )
-            await self.cur_user_config.commit()
+            await self.cur_user_config.record_cultivate_targets(merged_payload)
         # 旧接管提示清空；养成不再暂停普通库存。
         await self._set_cultivate_notice("")
         if plan is None or not plan.reservations:
@@ -2477,7 +2468,9 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
             and self.cur_user_config.task.if_cultivate
         ):
             try:
-                raw_targets = json.loads(self.cur_user_config.task.cultivate_targets)
+                raw_targets = json.loads(
+                    self.cur_user_config.effective_cultivate_targets()
+                )
             except (TypeError, ValueError):
                 raw_targets = None
             if isinstance(raw_targets, list):

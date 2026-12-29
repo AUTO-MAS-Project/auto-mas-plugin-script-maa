@@ -2,6 +2,24 @@ import { computed, reactive, ref, watch } from 'vue'
 import type { PluginPanelChange, PluginPanelContext, PluginPanelValue } from '@auto-mas/host'
 import { getDefaultMAAUserData } from './userDefaults'
 
+// The editor still edits task.cultivate_targets, but displays the execution
+// result only when it belongs to the exact currently selected plan and account.
+function effectiveCultivateTargets(info: any, task: any, data: any): string {
+  const result = data?.cultivate_target_result
+  if (
+    typeof result?.remaining === 'string' &&
+    result.source === task.cultivate_targets &&
+    result.revision === task.cultivate_target_revision &&
+    result.server === info.server &&
+    result.player === info.id &&
+    result.account === task.cultivate_skland_account &&
+    result.role === task.cultivate_skland_uid
+  ) {
+    return result.remaining
+  }
+  return task.cultivate_targets
+}
+
 export function useMaaUserForm(panel: PluginPanelContext) {
   const pending = ref(0)
   const loading = computed(() => panel.locked.value || panel.busy.value || pending.value > 0)
@@ -27,6 +45,7 @@ export function useMaaUserForm(panel: PluginPanelContext) {
       const stage = { ...defaults.stage, ...(latest.stage ?? {}) }
       const notify = { ...defaults.notify, ...(latest.notify ?? {}) }
       const data = { ...defaults.data, ...(latest.data ?? {}) }
+      task.cultivate_targets = effectiveCultivateTargets(info, task, data)
       formData.userName = String(info.name ?? '')
       formData.userId = String(info.id ?? '')
       Object.assign(formData.info, info)
@@ -50,7 +69,16 @@ export function useMaaUserForm(panel: PluginPanelContext) {
     } catch (error) {
       // 显示宿主仍保留的值；由持有独立行数据的编辑器同步其列表。
       for (const { group, field } of changes) {
-        formData[group][field] = panel.values.value[group]?.[field]
+        if (group === 'task' && field === 'cultivate_targets') {
+          const latest = panel.values.value
+          formData.task.cultivate_targets = effectiveCultivateTargets(
+            { ...defaults.info, ...(latest.info ?? {}) },
+            { ...defaults.task, ...(latest.task ?? {}) },
+            latest.data
+          )
+        } else {
+          formData[group][field] = panel.values.value[group]?.[field]
+        }
       }
       panel.notify('error', error instanceof Error ? error.message : String(error))
       return false
@@ -62,6 +90,19 @@ export function useMaaUserForm(panel: PluginPanelContext) {
   async function handleFieldSave(key: string, value: PluginPanelValue) {
     const [group, field] = key.split('.')
     if (!group || !field) return false
+    if (key === 'task.cultivate_targets') {
+      if (value === formData.task.cultivate_targets) return true
+      // The host checkpoint only submits changed raw fields. If an achieved
+      // goal is re-added and equals the original raw plan, a semantic edit
+      // revision still makes this a real input change, invalidating its result.
+      const revision = JSON.parse(
+        String(panel.values.value.task?.cultivate_target_revision ?? defaults.task.cultivate_target_revision)
+      ).revision
+      return edit([
+        { group, field, value },
+        { group: 'task', field: 'cultivate_target_revision', value: JSON.stringify({ revision: revision + 1 }) },
+      ])
+    }
     return edit([{ group, field, value }])
   }
 

@@ -43,6 +43,7 @@
 
 import json
 from pathlib import Path
+from typing import cast
 
 from auto_mas_core.host.config import ConfigEntry
 from auto_mas_core.host.utils import BASE_SOURCE_LABELS, get_logger
@@ -301,6 +302,8 @@ def read_overlay_values(config: ConfigEntry) -> dict:
     """
 
     # 与属性读取一致，事务内从当前任务的生效工作区导出。
+    from maa_adapter.config.user import MaaUserConfig
+
     config = config.effective
     values: dict = {}
     for group, keys in _OVERLAY_KEY_GROUPS.items():
@@ -311,6 +314,9 @@ def read_overlay_values(config: ConfigEntry) -> dict:
         if group == "task":
             # export 排除虚拟字段，备份预览仍需保留基建方案名称。
             fields["infrast_name"] = group_config.infrast_name
+            fields["cultivate_targets"] = cast(
+                MaaUserConfig, config
+            ).effective_cultivate_targets()
         for key in keys:
             if (value := fields[key]) is not None:
                 values[key] = value

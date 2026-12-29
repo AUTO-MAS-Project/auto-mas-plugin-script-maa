@@ -53,7 +53,7 @@ async def get_cultivate_operators(
     # 来源，被过滤掉的干员会让已存目标显示成内部 ID（决策 40）
     try:
         raw_targets = json.loads(
-            script_config.users[uuid.UUID(user_id)].task.cultivate_targets or "[]"
+            script_config.users[uuid.UUID(user_id)].effective_cultivate_targets()
         )
     except (KeyError, TypeError, ValueError):
         raw_targets = []
