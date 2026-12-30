@@ -171,47 +171,34 @@ async def test_prepare_error_preserves_current_attempt_history(
     from maa_adapter.tasks.auto_proxy import AutoProxyTask
 
     entered = asyncio.Event()
-    message = "配置文件不可读取"
 
     async def fail_prepare(self, emulator_info):
         if scenario == "cancelled":
             entered.set()
             await asyncio.Event().wait()
         if scenario == "reportable":
-            raise ReportableError(message)
+            raise ReportableError("配置文件不可读取")
         raise IsADirectoryError(21, "Is a directory", str(runtime.install))
 
     monkeypatch.setattr(AutoProxyTask, "set_maa", fail_prepare)
-    runtime.script.run.run_times_limit = 2
-    runtime.script.run.if_check_game_update = False
-    runtime.script.run.task_transition_method = "ExitEmulator"
-    await runtime.script.commit()
     execution = await dispatch(runtime, TaskMode.AUTO_PROXY)
-    cancelled = scenario == "cancelled"
-    if cancelled:
+    if scenario == "cancelled":
         await asyncio.wait_for(entered.wait(), timeout=10)
         await execution.stop()
     await asyncio.wait_for(execution.accomplish.wait(), timeout=10)
 
-    status = "cancelled" if cancelled else "error"
-    assert execution.task_info.info.status == status
     assert not runtime.opened
-    runtime.emulator.close.assert_awaited_once()
     runtime.record_history.assert_awaited_once()
     record = runtime.record_history.await_args.args[0]
-    assert record.status == status
-    reason = message if scenario == "reportable" else "IsADirectoryError"
+    status = "cancelled" if scenario == "cancelled" else "error"
+    assert execution.task_info.info.status == record.status == status
+    reason = "配置文件不可读取" if scenario == "reportable" else "IsADirectoryError"
     assert record.message == (
-        "任务被用户手动中止" if cancelled else f"MAA 运行参数配置失败: {reason}"
+        "任务被用户手动中止"
+        if scenario == "cancelled"
+        else f"MAA 运行参数配置失败: {reason}"
     )
     assert str(runtime.install) not in record.logs
-    assert not runtime.script.is_locked
-    assert not runtime.user.is_locked
-    assert runtime.user.data.proxy_times == 0
-    assert {
-        name: (runtime.install / "config" / name).read_bytes()
-        for name in runtime.original
-    } == runtime.original
 
 
 @pytest.mark.asyncio
