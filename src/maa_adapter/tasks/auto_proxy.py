@@ -28,7 +28,7 @@ from typing import Literal, Protocol, cast
 
 from auto_mas_core import AutoProxyWorker, History, Plugin, TaskMode
 from auto_mas_core.devices.task import game_device_id
-from auto_mas_core.host.config_errors import ConfigAggregateError, ReportableError
+from auto_mas_core.host.config_errors import ReportableError
 from auto_mas_core.host.core import Config, Notify, Publisher
 from auto_mas_core.host.core_history import HistorySaveError, aggregate_data
 from auto_mas_core.host.core_notify_task_content import (
@@ -539,19 +539,11 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
                 try:
                     await self.set_maa(emulator_info)
                 except Exception as exc:
-                    # 该尝试已登记，但还没有启动 MAA 或监看原生日志。
-                    reason = type(exc).__name__
-                    if isinstance(exc, ReportableError):
-                        reason = exc.message
-                    elif (
-                        isinstance(exc, ConfigAggregateError)
-                        and len(exc.errors) == 1
-                        and type(exc.errors[0]) is ValueError
-                        and exc.errors[0].args
-                        == ("此项不是自动任务结果：task.cultivate_targets",)
-                    ):
-                        # beta.5 的已知字段权限错误没有结构化字段路径。
-                        reason = "此项不是自动任务结果：task.cultivate_targets"
+                    reason = (
+                        exc.message
+                        if isinstance(exc, ReportableError)
+                        else type(exc).__name__
+                    )
                     await self.cur_user_log.set_state(
                         status=f"MAA 运行参数配置失败: {reason}"
                     )
