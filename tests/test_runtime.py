@@ -163,6 +163,82 @@ async def test_auto_proxy_requires_host_emulator(runtime):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    "scenario",
+    ["aggregate", "private_path", "mixed_aggregate", "reportable", "cancelled"],
+)
+async def test_prepare_error_preserves_current_attempt_history(
+    runtime, monkeypatch, scenario
+):
+    """配置阶段未启动 MAA，仍记录本轮异常；用户取消保持取消。"""
+    from app.config.errors import ConfigAggregateError, ReportableError
+
+    from maa_adapter.tasks.auto_proxy import AutoProxyTask
+
+    failure = "此项不是自动任务结果：task.cultivate_targets"
+    private_config = runtime.install / "private-config.json"
+    private_config.mkdir()
+    private_path = str(private_config)
+    cancelled = scenario == "cancelled"
+    entered = asyncio.Event()
+
+    async def fail_prepare(self, emulator_info):
+        entered.set()
+        if cancelled:
+            await asyncio.Event().wait()
+        if scenario == "aggregate":
+            raise ConfigAggregateError([ValueError(failure)])
+        if scenario == "reportable":
+            raise ReportableError("配置文件不可读取")
+        if scenario == "mixed_aggregate":
+            raise ConfigAggregateError(
+                [
+                    ValueError(failure),
+                    IsADirectoryError(21, "Is a directory", private_path),
+                ]
+            )
+        raise IsADirectoryError(21, "Is a directory", private_path)
+
+    monkeypatch.setattr(AutoProxyTask, "set_maa", fail_prepare)
+    runtime.script.run.run_times_limit = 2
+    runtime.script.run.if_check_game_update = False
+    runtime.script.run.task_transition_method = "ExitEmulator"
+    await runtime.script.commit()
+    execution = await dispatch(runtime, TaskMode.AUTO_PROXY)
+    await asyncio.wait_for(entered.wait(), timeout=10)
+    if cancelled:
+        await execution.stop()
+    await asyncio.wait_for(execution.accomplish.wait(), timeout=10)
+    assert execution.task_info.info.status == ("cancelled" if cancelled else "error")
+    assert not runtime.opened
+    runtime.emulator.open.assert_awaited_once()
+    runtime.emulator.close.assert_awaited_once()
+    runtime.record_history.assert_awaited_once()
+    record = runtime.record_history.await_args.args[0]
+    if cancelled:
+        assert record.status == "cancelled"
+        assert record.message == "任务被用户手动中止"
+    else:
+        assert record.status == "error"
+        reason = {
+            "aggregate": failure,
+            "private_path": "IsADirectoryError",
+            "mixed_aggregate": "ConfigAggregateError",
+            "reportable": "配置文件不可读取",
+        }[scenario]
+        assert record.message == f"MAA 运行参数配置失败: {reason}"
+        assert private_path not in record.message
+        assert private_path not in record.logs
+    assert not runtime.script.is_locked
+    assert not runtime.user.is_locked
+    assert runtime.user.data.proxy_times == 0
+    assert {
+        name: (runtime.install / "config" / name).read_bytes()
+        for name in runtime.original
+    } == runtime.original
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     "outcome, check_game_update, transition, failure_replay_enabled",
     [
         ("success", False, "ExitEmulator", True),
