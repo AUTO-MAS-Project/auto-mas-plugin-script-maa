@@ -39,6 +39,8 @@
 
 ## 安装与发布
 
+用户可见的改动请在 [changelog.d](changelog.d/README.md) 新增一条碎片，不直接改根更新日志。发版 PR 提升版本后运行 `python scripts/changelog.py collect`；合并后仍由维护者按原办法推送版本标签发布。
+
 发行包名为 **`auto-mas-maa-adapter`**，Python 导入名和插件 ID 为 **`maa_adapter`**。
 2.0.5 支持从 5.10.0-beta.4 起的 AUTO-MAS 5.10 系列（`auto-mas-core>=5.10.0b4,<5.11`），使用 Python 3.12。AUTO-MAS 5.10.0-beta.1 可继续使用 0.1.8。
 MAA 专项还需要启用 SignFlow 核心插件（`auto-mas-signflow>=1.0.0,<2`）。无需安装便笺、抽卡或登录工具。
