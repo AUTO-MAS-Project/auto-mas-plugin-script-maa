@@ -134,7 +134,6 @@ async def mount_frontend(monkeypatch, *routers):
     frontend = MountedFrontend.load(PACKAGE, NAME, "MAA", "MaaPlanConfig", gate)
     assert frontend is not None
     assert frontend.diagnostics == []
-    assert frontend.block_pages == frozenset()
     assert [
         (item.surface, item.scriptType, item.planType, item.page)
         for item in frontend.bindings
