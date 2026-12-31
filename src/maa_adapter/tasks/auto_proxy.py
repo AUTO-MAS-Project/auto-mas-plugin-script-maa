@@ -28,6 +28,7 @@ from typing import Literal, Protocol, cast
 
 from auto_mas_core import AutoProxyWorker, History, Plugin, TaskMode
 from auto_mas_core.devices.task import game_device_id
+from auto_mas_core.host.config_errors import ReportableError
 from auto_mas_core.host.core import Config, Notify, Publisher
 from auto_mas_core.host.core_history import HistorySaveError, aggregate_data
 from auto_mas_core.host.core_notify_task_content import (
@@ -535,7 +536,18 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
                     except Exception as e:
                         logger.opt(exception=True).warning(f"模拟器隐藏失败: {e}")
 
-                await self.set_maa(emulator_info)
+                try:
+                    await self.set_maa(emulator_info)
+                except Exception as exc:
+                    reason = (
+                        exc.message
+                        if isinstance(exc, ReportableError)
+                        else type(exc).__name__
+                    )
+                    await self.cur_user_log.set_state(
+                        status=f"MAA 运行参数配置失败: {reason}"
+                    )
+                    raise
 
                 # 本轮 MAA 的日志从启动前的文件末尾开始读：gui.log 追加写且跨
                 # 运行保留，历史内容里带完成/失败标志的旧行（时间戳闸门分辨不出
