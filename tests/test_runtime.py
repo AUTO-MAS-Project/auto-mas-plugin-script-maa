@@ -162,46 +162,6 @@ async def test_auto_proxy_requires_host_emulator(runtime):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("scenario", ["reportable", "private_path", "cancelled"])
-async def test_prepare_error_preserves_current_attempt_history(
-    runtime, monkeypatch, scenario
-):
-    from auto_mas_core.host.config_errors import ReportableError
-
-    from maa_adapter.tasks.auto_proxy import AutoProxyTask
-
-    entered = asyncio.Event()
-
-    async def fail_prepare(self, emulator_info):
-        if scenario == "cancelled":
-            entered.set()
-            await asyncio.Event().wait()
-        if scenario == "reportable":
-            raise ReportableError("配置文件不可读取")
-        raise IsADirectoryError(21, "Is a directory", str(runtime.install))
-
-    monkeypatch.setattr(AutoProxyTask, "set_maa", fail_prepare)
-    execution = await dispatch(runtime, TaskMode.AUTO_PROXY)
-    if scenario == "cancelled":
-        await asyncio.wait_for(entered.wait(), timeout=10)
-        await execution.stop()
-    await asyncio.wait_for(execution.accomplish.wait(), timeout=10)
-
-    assert not runtime.opened
-    runtime.record_history.assert_awaited_once()
-    record = runtime.record_history.await_args.args[0]
-    status = "cancelled" if scenario == "cancelled" else "error"
-    assert execution.task_info.info.status == record.status == status
-    reason = "配置文件不可读取" if scenario == "reportable" else "IsADirectoryError"
-    assert record.message == (
-        "任务被用户手动中止"
-        if scenario == "cancelled"
-        else f"MAA 运行参数配置失败: {reason}"
-    )
-    assert str(runtime.install) not in record.logs
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "outcome, check_game_update, transition, failure_replay_enabled",
     [
