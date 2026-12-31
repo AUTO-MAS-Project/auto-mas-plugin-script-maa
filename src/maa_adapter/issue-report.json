@@ -11,7 +11,11 @@
         "debug/gui.bak.log",
         "debug/asst.bak.log"
       ],
+      "installationConfigurationFiles": [
+        "resource/version.json"
+      ],
       "installationImageDirectories": [
+        "debug/on_error",
         "debug/interface"
       ],
       "diagnosticImageDirectory": "maa-failure",

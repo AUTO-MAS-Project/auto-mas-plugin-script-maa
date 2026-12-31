@@ -23,6 +23,34 @@ async def test_retry_waits_for_fresh_logs(runtime, monkeypatch, retry_status):
     from unittest.mock import AsyncMock
 
     shots = [runtime.install / f"attempt-{i}.jpg" for i in (1, 2)]
+    # 两轮设置不同，收尾时不能把最后一次落盘的配置同时附给两条历史。
+    configure = auto_proxy.AutoProxyTask._configure_maa_runtime
+    rounds = iter((1, 2))
+    snapshots = {}
+
+    def configure_attempt(self, gui_new_set, **kwargs):
+        configure(self, gui_new_set=gui_new_set, **kwargs)
+        gui_new_set["Configurations"]["Default"]["Gui"]["PostActions"] = next(rounds)
+
+    async def archive(record):
+        for attachment in record.attachments:
+            if attachment.role == "effective_config":
+                payload = io.read_dict_file(attachment.path)
+                snapshots[record.time] = payload["Configurations"]["Default"]["Gui"][
+                    "PostActions"
+                ]
+
+    def check_failure(record, attempt):
+        image, config = record.attachments
+        assert image.path == shots[attempt - 1]
+        assert config.role == "effective_config"
+        assert snapshots[record.time] == attempt
+        assert not config.path.exists()
+
+    monkeypatch.setattr(
+        auto_proxy.AutoProxyTask, "_configure_maa_runtime", configure_attempt
+    )
+    runtime.record_history.side_effect = archive
     take_shot = AsyncMock(side_effect=shots)
     monkeypatch.setattr(auto_proxy.AutoProxyTask, "_capture_failure_shot", take_shot)
     monkeypatch.setattr(
@@ -92,7 +120,8 @@ async def test_retry_waits_for_fresh_logs(runtime, monkeypatch, retry_status):
                 call.args[0] for call in runtime.record_history.await_args_list
             ]
             assert retry.message == "模拟器启动失败"
-            assert [a.path for a in first.attachments] == [shots[0]]
+            check_failure(first, 1)
+            assert not any(a.role == "effective_config" for a in retry.attachments)
             replay.assert_not_awaited()
             return
         await asyncio.wait_for(retry_started.wait(), 10)
@@ -120,15 +149,21 @@ async def test_retry_waits_for_fresh_logs(runtime, monkeypatch, retry_status):
         first, retry = [call.args[0] for call in runtime.record_history.await_args_list]
         expected = "error" if stop_during_replay else retry_status
         assert (first.status, retry.status) == ("error", expected)
-        assert [a.path for a in first.attachments] == [shots[0]]
+        check_failure(first, 1)
         if expected == "error":
-            assert [a.path for a in retry.attachments] == [shots[1]]
+            check_failure(retry, 2)
             assert (
                 "未检测到任何模拟器" in first.logs
                 and "未检测到任何模拟器" in retry.logs
             )
             assert retry.data["sanity"].value == 5
             replay.assert_awaited_once_with()
+        elif expected == "success":
+            (config,) = retry.attachments
+            assert config.role == "effective_config"
+            assert snapshots[retry.time] == 2
+            assert not config.path.exists()
+            replay.assert_not_awaited()
         else:
             assert not retry.attachments
             replay.assert_not_awaited()

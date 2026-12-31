@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from contextlib import ExitStack
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,6 +14,158 @@ from app.models.config.plugin_emulator import EmulatorDeviceEntry
 from app.models.task import TaskMode
 from maa_runtime import dispatch
 from maa_runtime import runtime as runtime
+
+from maa_adapter.native.diagnostics import (
+    attach_runtime_config,
+    runtime_config_snapshot,
+)
+from maa_adapter.native.task_templates import MAA_GREEN_TICKET_STORE_TASK
+
+
+def test_run_snapshot_excludes_accounts_credentials_and_unrelated_profiles():
+    task = {
+        "TaskType": "Fight",
+        "IsEnable": True,
+        "TimesLimit": 3,
+        "StagePlan": ["1-7", "CE-6", "secret/file.json"],
+        "Name": "secret task",
+    }
+    active = {
+        "Gui": {
+            "ConnectSettings": {
+                "AutoDetect": False,
+                "Address": "secret host",
+                "AdbPath": "secret path",
+            },
+            "RemoteControl": {"RemoteControlUserIdentity": "secret user"},
+            "ExternalNotification": {"Configs": ["secret webhook"]},
+        },
+        "TaskQueue": [{"TaskType": "StartUp", "AccountName": "secret login"}, task],
+    }
+    config = {
+        "Configurations": {"Default": active, "secret name": {"TaskQueue": []}},
+        "Update": {"MirrorChyanCdk": "secret cdk", "CheckOnStartup": "secret text"},
+    }
+    snapshot = runtime_config_snapshot(config)
+    task["TimesLimit"] = 7
+    assert b"secret" not in snapshot
+    saved = json.loads(snapshot)["Configurations"]["Default"]
+    assert saved["Gui"]["ConnectSettings"] == {"AutoDetect": False}
+    assert saved["TaskQueue"][1] == {
+        "TaskType": "Fight",
+        "IsEnable": True,
+        "TimesLimit": 3,
+        "StagePlan": ["1-7", "CE-6", "***"],
+    }
+
+
+def test_effective_parameters_exclude_secrets_without_changing_baseline():
+    active = {
+        "Gui": {
+            "ConnectSettings": {"Address": "private-device"},
+            "ExternalNotification": {
+                "Qmsg": {"Key": "private-key"},
+                "Webhook": {"Headers": {"X-Custom": "private-header"}},
+            },
+        },
+        "TaskQueue": [
+            {
+                "TaskType": "Infrast",
+                "PlanSelect": 2,
+                "DormThreshold": 35,
+                "UsesOfDrones": "Money",
+                "Filename": "private-plan",
+                "RoomList": [
+                    {"Room": 1, "IsEnabled": True, "GitHubTOKEN": "private-token"}
+                ],
+            },
+            {
+                "TaskType": "Recruit",
+                "Level4Time": 540,
+                "RefreshLevel3": False,
+                "Level3PreferTags": ["先锋干员", "近战位"],
+            },
+            {
+                "TaskType": "Mall",
+                "Shopping": True,
+                "CreditFightFormation": 3,
+                "FirstList": "招聘许可;龙门币",
+                "BlackList": "家具零件",
+                "AccountId": 123456,
+            },
+        ],
+    }
+    config = {
+        "Configurations": {"Default": active, "private-other": {}},
+        "Update": {"mirrorchyanCDK": "private-cdk"},
+    }
+    original = json.dumps(config)
+    snapshot = runtime_config_snapshot(config)
+    assert json.dumps(config) == original
+    assert b"private" not in snapshot
+    infra, recruit, mall = json.loads(snapshot)["Configurations"]["Default"][
+        "TaskQueue"
+    ]
+    assert (infra["PlanSelect"], infra["DormThreshold"], infra["UsesOfDrones"]) == (
+        2,
+        35,
+        "Money",
+    )
+    assert infra["RoomList"] == [{"Room": 1, "IsEnabled": True}]
+    assert recruit["Level4Time"] == 540 and recruit["RefreshLevel3"] is False
+    assert recruit["Level3PreferTags"] == ["先锋干员", "近战位"]
+    assert mall["Shopping"] is True and mall["CreditFightFormation"] == 3
+    assert mall["FirstList"] == "招聘许可;龙门币" and mall["BlackList"] == "家具零件"
+    assert "AccountId" not in mall
+
+
+def test_snapshot_identifies_builtin_tasks_without_exposing_custom_names():
+    active = {
+        "Gui": {},
+        "TaskQueue": [
+            {"TaskType": "OperProgress", "Name": "secret operator"},
+            {"TaskType": "UserDataUpdate"},
+            MAA_GREEN_TICKET_STORE_TASK,
+            {**MAA_GREEN_TICKET_STORE_TASK, "CustomTaskName": "secret/path.json"},
+            {"TaskType": "secret task"},
+        ],
+    }
+    snapshot = runtime_config_snapshot({"Configurations": {"Default": active}})
+    assert b"secret" not in snapshot
+    tasks = json.loads(snapshot)["Configurations"]["Default"]["TaskQueue"]
+    assert [task["TaskType"] for task in tasks] == [
+        "OperProgress",
+        "UserDataUpdate",
+        "Custom",
+        "***",
+        "***",
+    ]
+    assert tasks[2]["CustomTaskName"] == "GreenTicket@Store@Begin"
+    assert "CustomTaskName" not in tasks[3]
+
+
+def test_diagnostic_io_failure_still_allows_history(monkeypatch):
+    from app.models.schema import HistoryWrite
+
+    def unavailable(**_):
+        raise OSError("临时目录不可写")
+
+    monkeypatch.setattr(
+        "maa_adapter.native.diagnostics.TemporaryDirectory", unavailable
+    )
+    record = HistoryWrite(
+        time=datetime.now().astimezone(),
+        username="user",
+        script_name="MAA",
+        status="error",
+        message="失败",
+        logs="original log",
+    )
+    with ExitStack() as files:
+        attach_runtime_config(
+            files, record, {"Configurations": {"Default": {"Gui": {}}}}
+        )
+        assert record.logs == "original log" and not record.attachments
 
 
 @pytest.mark.asyncio
@@ -210,6 +363,14 @@ async def test_auto_proxy_through_real_dispatch(
             auto_module, "prepare_screenshot_images", AsyncMock(return_value=[])
         )
 
+    diagnostics = []
+
+    async def record_history(record):
+        for file in record.attachments:
+            if file.role == "effective_config":
+                diagnostics.append((file.path, json.loads(file.path.read_bytes())))
+
+    runtime.record_history.side_effect = record_history
     startup_logs = []
     maa_start_logs = []
     monitor_ready_logs = []
@@ -278,6 +439,9 @@ async def test_auto_proxy_through_real_dispatch(
         async def open_process(self, executable, *args, **kwargs):
             """记录 MAA 启动入口的正文，确认模拟器提示保留到真正启动 MAA。"""
             maa_start_logs.append(runtime.manager.get_runtime_snapshot().tasks[0].log)
+            # 模拟 MAA 启动后自行改写磁盘文件，导出仍应是下发当时的配置。
+            if outcome == "error":
+                (runtime.install / "config" / "gui.new.json").write_bytes(b"{}")
             await super().open_process(executable, *args, **kwargs)
 
         async def is_running(self):
@@ -350,7 +514,18 @@ async def test_auto_proxy_through_real_dispatch(
     assert runtime.user.data.proxy_times == (1 if outcome == "success" else 0)
     assert runtime.record_history.await_count == count
     if outcome == "error":
-        image, *videos = runtime.record_history.await_args.args[0].attachments
+        image, diagnostic, *videos = runtime.record_history.await_args.args[
+            0
+        ].attachments
+        assert (diagnostic.kind, diagnostic.display_name) == (
+            "diagnostic",
+            "gui.new.json",
+        )
+        [(source, snapshot)] = diagnostics
+        assert not source.exists()
+        gui = snapshot["Configurations"]["Default"]["Gui"]
+        assert gui["StartUpSettings"]["RunDirectly"] is True
+        assert gui["RuntimeSettings"]["StartGame"] is True
         assert (image.role, image.path, image.archive_mode) == (
             "failure_screenshot",
             screenshot,
@@ -371,6 +546,8 @@ async def test_auto_proxy_through_real_dispatch(
             assert not videos
     else:
         replay.assert_not_awaited()
+        assert len(diagnostics) == (count if outcome == "success" else 0)
+        assert all(not source.exists() for source, _ in diagnostics)
     assert all(
         call.args[0].status == outcome
         for call in runtime.record_history.await_args_list
@@ -601,7 +778,7 @@ async def test_native_result_precedes_child_warnings(
             for item in record.attachments
         )
     else:
-        assert not history[0].attachments
+        assert [item.role for item in history[0].attachments] == ["effective_config"]
     report = Notify.push_proxy_result.await_args.kwargs["report"]
     assert (report.completed_count, report.uncompleted_count) == (
         int(expected_status == "success"),

@@ -21,6 +21,7 @@ import re
 import shutil
 import time
 import uuid
+from contextlib import ExitStack
 from copy import deepcopy
 from datetime import UTC, datetime
 from pathlib import Path
@@ -151,6 +152,7 @@ from maa_adapter.native.depot_cache import (
     restore_depot_cache,
     snapshot_depot_cache,
 )
+from maa_adapter.native.diagnostics import attach_runtime_config
 from maa_adapter.native.guide import MAA_GUIDE_SKIP_VALUES
 from maa_adapter.native.presets import (
     MAA_STAMINA_LEGACY_FILENAME,
@@ -323,6 +325,7 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
         self.emulator_info: DeviceInfo | None = None
         # 每次尝试都有独立日志，重试不能覆盖前一次的失败画面。
         self._failure_shots: dict[uuid.UUID, Path] = {}
+        self._runtime_configs: dict[uuid.UUID, dict] = {}
         # 本账号的失败画面资源（标签+图片），manager 汇总「代理结果」时收集
         self.report_image_pairs: list[tuple[str, NotificationImage]] = []
         self.maa_log_monitor = LogMonitor(
@@ -1428,6 +1431,11 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
         gui_new_set["Gui"].update(MAA_GUIDE_SKIP_VALUES)
         _utils_io.write_file(self.maa_set_path / "gui.new.json", gui_new_set)
         self._snapshot_maa_config()
+        # 每次下发都会建立新的基线。保留本轮引用，归档时只读，不影响回写。
+        if self.cur_user_log is not None and self._maa_config_baseline:
+            gui = self._maa_config_baseline.get("gui.new.json")
+            if gui:
+                self._runtime_configs[self.cur_user_log.uid] = gui
         _utils_io.mark_native_config_injected(
             Path.cwd() / f"data/{self.script_info.script_id}/Temp",
             self.maa_set_path,
@@ -2362,10 +2370,13 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
         async with asyncio.TaskGroup() as tasks:
             if not (self.run_book["Annihilation"] and self.run_book["Routine"]):
                 await self._request_replay(tasks)
-            await self._finish_account(self._replay)
+            with ExitStack() as attachments:
+                await self._finish_account(self._replay, attachments)
 
     async def _finish_account(
-        self, capture: asyncio.Task[HistoryAttachmentInput | None] | None
+        self,
+        capture: asyncio.Task[HistoryAttachmentInput | None] | None,
+        attachments: ExitStack,
     ) -> None:
         started_at = time.monotonic()
 
@@ -2460,6 +2471,9 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
                         archive_mode="copy",
                     )
                 )
+            config = self._runtime_configs.pop(log_item.uid, None)
+            if config is not None and record.status in ("success", "error"):
+                attach_runtime_config(attachments, record, config)
             history_records.append(record)
 
         statistics: dict[str, object] = {
@@ -2574,8 +2588,9 @@ class AutoProxyTask(MaaWorkerContext, AutoProxyWorker):
             if not capture.done():
                 await asyncio.wait((capture,))
             attachment = None if capture.cancelled() else capture.result()
-            if attachment is not None and history_records[-1].status == "error":
-                history_records[-1].attachments.append(attachment)
+            last = history_records[-1]
+            if attachment is not None and last.status == "error":
+                last.attachments.append(attachment)
         for record in history_records:
             try:
                 await History.record(record)
